@@ -20,11 +20,17 @@ A PAGE-LEVEL ROW IS NOT A WRITE TARGET
 
 ONE MASTER ACROSS SEVERAL SKUs OF ONE PAGE HAS NO CORRECT QUANTITY
 
-    Measured 2026-10-30 against `rakuten_variant_map_proposal.csv`: of 141
-    mapped masters, 57 map to more than one SKU管理番号 on the SAME page — 111
-    such pairs, and in 93 of them Rakuten currently holds a DIFFERENT quantity
-    per SKU. Page 0020 maps SKUs 1396/1397/1399 all to the single master
-    `0020c`, holding 5/4/4 respectively.
+    The 2026-10-15 proposal CSV `rakuten_variant_map_proposal.csv` would have
+    created this shape for 57 of 141 masters — 111 pairs, 93 of them holding a
+    DIFFERENT quantity per SKU in Rakuten; its page 0020 mapped SKUs
+    1396/1397/1399 all to the single master `0020c`, holding 5/4/4.
+
+    That proposal was never applied. Measured against production 2026-11-26,
+    active and inactive rows alike: 0 such pairs, 0 such masters, all 1,150
+    active SKU-level mappings unique on (master, 商品管理番号, SKU管理番号). So
+    this screen refuses nothing today. It stays because the relink CLI can still
+    target a master that would then hold two SKUs of one page, and because the
+    shape is silent — it does not fail, it publishes the same figure three times.
 
     These are the coarse masters: one of ours standing in for several of
     Rakuten's. Writing the master's availability to each of them does not

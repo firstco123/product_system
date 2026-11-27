@@ -30,6 +30,12 @@ param(
 # マスタ行を新規作成するため、フラグなしの実行が安全側になるよう反転させてある。
 $APPLY_OPT_IN = @("sync_shopify_masters", "link_shared_stock", "create_rakuten_variant_masters", "relink_rakuten_mapping", "create_gift_sets", "pause_stock_push")
 
+# 本番の店舗ページに在庫を書き込むCLI。--apply フラグは持たないが、既定の本実行が
+# そのまま公開在庫の書き換えになるため、-DryRun でも -Apply でもない実行を拒否する。
+# $APPLY_OPT_IN と分けてあるのは、こちらには --apply を付けてはならないから。
+# push_rakuten_stock は楽天の商品ページ、push_bundle_availability はShopifyに書く。
+$CHANNEL_WRITE = @("push_rakuten_stock", "push_bundle_availability")
+
 $ErrorActionPreference = "Stop"
 
 # Python の標準出力をUTF-8に固定する。CLIの出力は日本語を含み、stdout がコンソール
@@ -111,13 +117,22 @@ try {
     py -m alembic current
 
     $optIn = $APPLY_OPT_IN -contains $Cli
-    if ($Apply -and -not $optIn) {
-        throw "-Apply は $($APPLY_OPT_IN -join ', ') 専用です。他のCLIは既定が本実行で、-DryRun で抑止します。"
+    $channelWrite = $CHANNEL_WRITE -contains $Cli
+    if ($Apply -and -not ($optIn -or $channelWrite)) {
+        throw "-Apply は $(($APPLY_OPT_IN + $CHANNEL_WRITE) -join ', ') 専用です。他のCLIは既定が本実行で、-DryRun で抑止します。"
+    }
+
+    # -Args で --dry-run を渡した場合も dry-run とみなす。$CHANNEL_WRITE の判定より
+    # 先に見ておかないと、--dry-run 付きの参照実行まで -Apply を要求してしまう。
+    $argsDryRun = $Args -match '(^|\s)--dry-run(\s|$)'
+    if ($channelWrite -and -not ($DryRun -or $argsDryRun) -and -not $Apply) {
+        throw "$Cli は本番の店舗ページの在庫数を書き換えます。まず -DryRun で内容を確認し、そのうえで実行する場合は -Apply を付けてください。"
     }
 
     $cmd = "py -m app.cli.$Cli"
     if ($DryRun) { $cmd += " --dry-run" }
-    if ($Apply)  { $cmd += " --apply" }
+    # $CHANNEL_WRITE のCLIは --apply を受け付けない。-Apply はラッパー側の確認だけに使う。
+    if ($Apply -and $optIn) { $cmd += " --apply" }
     if ($Args)   { $cmd += " $Args" }
 
     Section "実行: $cmd"
@@ -130,9 +145,8 @@ try {
     # verify_* / validate_* は読み取り専用（突合・検証のみ）。export_stocktake_sheet は
     # ローカルにCSVを書くだけ。export_to_bq は BigQuery に書くので含めない。
     $readOnly = ($Args -match '(^|\s)--(status|list|report)(\s|$)') -or ($Cli -match '^(inspect|verify|validate)_') -or ($Cli -match '^export_.*worksheets?$') -or ($Cli -eq 'export_stocktake_sheet') -or ($optIn -and -not $Apply)
-    # -Args で --dry-run を渡した場合も dry-run として扱う。以前は -DryRun スイッチしか
-    # 見ておらず、dry-run の実行に「本実行です」と表示していた（2026-09-23 判明）。
-    $argsDryRun = $Args -match '(^|\s)--dry-run(\s|$)'
+    # $argsDryRun は上の $CHANNEL_WRITE の判定で既に求めてある。以前は -DryRun
+    # スイッチしか見ておらず、dry-run の実行に「本実行です」と表示していた（2026-09-23 判明）。
     if ($DryRun -or $argsDryRun) {
         Write-Host "  [dry-run] 保存しません。出力を確認してから本実行してください。" -ForegroundColor Cyan
     }

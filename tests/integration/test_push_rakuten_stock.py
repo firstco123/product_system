@@ -176,6 +176,62 @@ async def test_a_real_run_writes_the_sku_and_never_the_page(factory) -> None:
     assert [a.status for a in attempts] == ["succeeded"]
 
 
+async def test_a_never_counted_master_is_previewed_as_refused_not_as_a_write(
+    factory, capsys
+) -> None:
+    """The preview must apply the quantity gate, not just the mapping screen.
+
+    An uncounted master has no snapshot row, so `get_pushable_quantity` returns
+    an untrusted 0. Printing that as 「書き込み … 在庫 0」 told the operator the
+    run was about to publish 在庫切れ on a page holding stock, and counted it in
+    the 書き込み total — against a real run that refuses it before the adapter is
+    reached. Measured on 2026-11-26, 137 of the mapped masters were in this
+    state, so a `--all` preview overstated its writes by that many.
+    """
+    await _master(factory, "N55gold", rakuten=("10048", "1147"))  # no stock seeded
+    fake = _RakutenFake()
+
+    code = await run(
+        sku_codes=["N55gold"],
+        push_all=False,
+        limit=None,
+        dry_run=True,
+        triggered_by="t",
+        session_factory=factory,
+        adapter=fake,
+    )
+
+    out = capsys.readouterr().out
+    assert code == EXIT_OK
+    assert fake.calls == []
+    assert "見送り" in out
+    assert "書き込み 0件" in out
+    assert "見送り 1マスタ" in out
+    # The target is still named, so the operator can see WHERE it would have gone.
+    assert "10048/1147" in out
+    # And never as a write with a zero quantity.
+    assert "在庫 0" not in out
+
+
+async def test_a_never_counted_master_sends_nothing_on_a_real_run(factory) -> None:
+    """The gate the preview now mirrors. A refusal reaches no adapter call."""
+    await _master(factory, "N55gold", rakuten=("10048", "1147"))
+    fake = _RakutenFake()
+
+    code = await run(
+        sku_codes=["N55gold"],
+        push_all=False,
+        limit=None,
+        dry_run=False,
+        triggered_by="t",
+        session_factory=factory,
+        adapter=fake,
+    )
+
+    assert code == EXIT_OK
+    assert fake.calls == []
+
+
 async def test_a_coarse_master_is_reported_and_nothing_is_sent(factory, capsys) -> None:
     """57 of 141 mapped masters hold several SKUs of one page. There is no
     quantity this push could send that is correct, so it sends none."""
