@@ -144,3 +144,57 @@ def test_input_order_is_preserved_so_two_runs_can_be_compared() -> None:
     targets = [_t("10048", "1147"), _t("10048c", "1149"), _t("10049", "1200")]
     screened = screen_targets(targets, channel="rakuten")
     assert screened.targets == targets
+
+
+# ---------- a SKU管理番号 starting with "-" (s8) ----------
+
+
+def test_a_dash_key_is_held_back_and_named() -> None:
+    """28 live rows, e.g. 10095/-gold (B48gold) and 10097/-gold (the B47 bangle),
+    wait on a decision (docs/42 §7), so no Rakuten write path sends them one."""
+    from app.services.push_safety import DASH_PREFIXED_KEY
+
+    screened = screen_targets([_t("10095", "-gold"), _t("10138c", "-gold-B54")], channel="rakuten")
+    assert screened.targets == []
+    assert [(r.channel_sku, r.variant_key, r.code) for r in screened.blocked] == [
+        ("10095", "-gold", DASH_PREFIXED_KEY),
+        ("10138c", "-gold-B54", DASH_PREFIXED_KEY),
+    ]
+    assert "「-gold」" in screened.blocked[0].message
+    assert screened.wholly_blocked is True
+
+
+def test_a_dash_key_holds_back_only_its_own_row() -> None:
+    """The master's other pages are still written."""
+    screened = screen_targets(
+        [_t("10094", "1500"), _t("10094c", "-gold"), _t("10094c")], channel="rakuten"
+    )
+    assert screened.targets == [_t("10094", "1500")]
+    assert [r.variant_key for r in screened.blocked] == ["-gold"]
+    assert [r.code for r in screened.skipped] == [PAGE_LEVEL_ROW]
+
+
+def test_a_dash_in_the_middle_of_a_key_is_ordinary() -> None:
+    """gold-m-B50 and r-sku00000001 are real SKU管理番号, written as usual."""
+    targets = [_t("10111c", "gold-m-B50"), _t("066", "r-sku00000001")]
+    assert screen_targets(targets, channel="rakuten").targets == targets
+
+
+def test_a_page_row_whose_page_starts_with_a_dash_is_still_just_a_page_row() -> None:
+    """The 8 page-level rows such as "-gold" (4680) were never written, and stay
+    skipped as 対象外 rather than counted as held-back keys."""
+    screened = screen_targets([_t("-gold"), _t("-silver-B54")], channel="rakuten")
+    assert [r.code for r in screened.skipped] == [PAGE_LEVEL_ROW, PAGE_LEVEL_ROW]
+    assert screened.blocked == []
+
+
+def test_a_coarse_page_is_reported_as_coarse_even_with_a_dash_key_on_it() -> None:
+    """Two keys of one master on one page have no right figure whatever they
+    look like; that needs a split, which is the bigger job, so it is named."""
+    screened = screen_targets([_t("0020", "1396"), _t("0020", "-gold")], channel="rakuten")
+    assert {r.code for r in screened.blocked} == {COARSE_MASTER}
+
+
+def test_a_dash_key_on_shopify_is_not_screened() -> None:
+    targets = [_t("-gold")]
+    assert screen_targets(targets, channel="shopify").targets == targets

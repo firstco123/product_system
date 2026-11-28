@@ -33,10 +33,17 @@ against the real API rather than assumed:
    at any time. The exit status is 0 only when every pair has a record and is
    listed.
 
-READ ONLY: GET requests only, at most one per second. Nothing is written to
-Rakuten or to our database. Order payloads are read for product-identity
-fields only (manageNumber, variantId, merchantDefinedSkuId) — never a
-purchaser's name, address or phone.
+READ ONLY: GET requests, plus the POST of inventories.bulk.get (a read despite
+the verb), at most one request per second. Nothing is written to Rakuten or to
+our database. Order payloads are read for product-identity fields only
+(manageNumber, variantId, merchantDefinedSkuId) — never a purchaser's name,
+address or phone.
+
+`RmsReader` is shared. From s8 the batched Rakuten push (push_rakuten_stock
+--batch, and the scheduled /internal/jobs/rakuten-push) reads RMS through it
+before and after writing, and so does its --compare-rms report, which builds no
+adapter at all and so cannot write. `RmsReader.read_stock` is that read:
+inventories.bulk.get, 1,000 pairs to a request (`rakuten_bulk_get`).
 
     powershell -File scripts/run_cli.ps1 -Cli inspect_rakuten_inventory_api -WithRakuten
     powershell -File scripts/run_cli.ps1 -Cli inspect_rakuten_inventory_api -WithRakuten ^
@@ -63,6 +70,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.adapters import rakuten_bulk_get
 from app.adapters import rakuten_bulk_upsert as bulk_upsert
 from app.config import get_settings
 from app.db import async_session_factory
@@ -74,6 +82,9 @@ log = get_logger(__name__)
 API_HOST = "https://api.rms.rakuten.co.jp/es"
 ITEM_PATH = "/2.0/items/manage-numbers/{manage_number}"
 INVENTORY_PATH = "/2.0/inventories/manage-numbers/{manage_number}/variants/{variant_id}"
+#: inventories.bulk.get, relative to API_HOST like the two above. One of
+#: `RmsReader.READ_ONLY_POSTS`; `rakuten_bulk_get.BULK_GET_PATH` is the same URL.
+BULK_GET_PATH = "/2.0/inventories/bulk-get"
 
 #: How the RMS gateway answers, and what each answer proves. Established by probing
 #: with a DELIBERATELY BOGUS token on 2026-10-12, so routing could be read without
@@ -325,6 +336,30 @@ class RmsReader:
                 manage_number=quote(manage_number, safe=""), variant_id=quote(variant_id, safe="")
             )
         )
+
+    async def bulk_get(self, pairs: Sequence[rakuten_bulk_get.Pair]) -> Probe:
+        """One inventories.bulk.get for at most 1,000 pairs: a POST that reads."""
+        return await self.call("POST", BULK_GET_PATH, rakuten_bulk_get.build_body(pairs))
+
+    async def read_stock(
+        self, pairs: Sequence[rakuten_bulk_get.Pair]
+    ) -> dict[rakuten_bulk_get.Pair, rakuten_bulk_get.StockRecord]:
+        """What RMS holds for each pair, keyed by `rakuten_bulk_get.rms_key`.
+
+        One request per 1,000 distinct pairs, paced like every other call. A
+        request that fails in transit, or is answered 429 or 5xx, is sent once
+        more; any other answer is read as it is, so a pair it does not settle is
+        UNKNOWN rather than guessed.
+        """
+        out: dict[rakuten_bulk_get.Pair, rakuten_bulk_get.StockRecord] = {}
+        for chunk in rakuten_bulk_get.chunks(pairs):
+            answer = await self.bulk_get(chunk)
+            if answer.status == 0 or answer.status == 429 or answer.status >= 500:
+                answer = await self.bulk_get(chunk)
+            out.update(
+                rakuten_bulk_get.read_answer(answer.status, answer.body, chunk, error=answer.error)
+            )
+        return out
 
 
 @dataclass(frozen=True, slots=True)

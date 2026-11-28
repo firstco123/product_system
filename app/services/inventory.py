@@ -16,6 +16,7 @@ Design invariants:
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -184,14 +185,34 @@ class PushQuantity:
     #: trustworthy component: on 2026-11-10, N22silver held 127 units of
     #: N61gold behind a single uncounted component and still derived 0.
     blamed_sku_code: str | None = None
+    #: Every code behind `reason`, in sku_code order: each uncounted component
+    #: of a set, or each negative one, or else the master itself. The one in
+    #: `blamed_sku_code` is among them, for messages with room for one name;
+    #: the comparison report names them all, because a set waiting on two
+    #: counts is not written until both are in.
+    blamed_sku_codes: tuple[str, ...] = ()
 
     @classmethod
     def trust(cls, value: int) -> PushQuantity:
         return cls(value=value, trusted=True)
 
     @classmethod
-    def distrust(cls, *, reason: str, blamed_sku_code: str | None = None) -> PushQuantity:
-        return cls(value=0, trusted=False, reason=reason, blamed_sku_code=blamed_sku_code)
+    def distrust(
+        cls,
+        *,
+        reason: str,
+        blamed_sku_code: str | None = None,
+        blamed_sku_codes: Sequence[str] = (),
+    ) -> PushQuantity:
+        """`blamed_sku_codes` defaults to the one code named, if any."""
+        codes = tuple(blamed_sku_codes) or ((blamed_sku_code,) if blamed_sku_code else ())
+        return cls(
+            value=0,
+            trusted=False,
+            reason=reason,
+            blamed_sku_code=blamed_sku_code,
+            blamed_sku_codes=codes,
+        )
 
 
 class InventoryService:
@@ -603,12 +624,18 @@ class InventoryService:
         Same arithmetic as `get_bundle_available`, with the collapsing undone: it
         reports WHY a zero is zero. See `PushQuantity`.
 
-        Enforced in `InventoryPushService.push_single`, which is the one choke
-        point every push passes through. That placement is deliberate: the
-        同期エラー screen's 再実行 button calls `push_single` directly and so has
-        never been screened by `push_safety.screen_targets` at all, meaning one
-        press could publish an absolute 0 to a never-counted SKU with no preview
-        and no guard.
+        Enforced in `InventoryPushService.push_single`, the choke point of every
+        single-pair push. That placement is deliberate: the 同期エラー screen's
+        再実行 button calls `push_single` directly and so has never been
+        screened by `push_safety.screen_targets` at all, meaning one press could
+        publish an absolute 0 to a never-counted SKU with no preview and no
+        guard.
+
+        The batched Rakuten push (`push_rakuten_stock --batch` and the hourly
+        job) never passes through `push_single`: it writes through
+        `push_inventory_batch`, and applies this same gate itself, in
+        `rakuten_batch_push.plan_pairs`. A new gate added to `push_single` alone
+        does not reach it.
 
         A 在庫管理対象外 master is not considered here. Those carry no stock by
         definition and are not channel push targets; if one ever acquires a
@@ -639,19 +666,30 @@ class InventoryService:
         on_hand = {mid: qty for mid, _, qty in rows}
         codes = {mid: code for mid, code, _ in rows}
 
-        uncounted = [cid for cid, _ in comps if on_hand.get(cid) is None]
+        def in_code_order(ids: Iterable[int]) -> list[int]:
+            # The components are read in no set order, so without this the one
+            # named could differ between two reads of the same set.
+            return sorted(ids, key=lambda cid: (codes.get(cid) or "", cid))
+
+        def named(ids: Iterable[int]) -> tuple[str, ...]:
+            return tuple(code for cid in ids if (code := codes.get(cid)))
+
+        uncounted = in_code_order(cid for cid, _ in comps if on_hand.get(cid) is None)
         if uncounted:
             return PushQuantity.distrust(
                 reason=UNKNOWN_QUANTITY,
                 blamed_sku_code=codes.get(uncounted[0]),
+                blamed_sku_codes=named(uncounted),
             )
 
-        negative = [cid for cid, _ in comps if on_hand[cid] < 0]
+        negative = in_code_order(cid for cid, _ in comps if on_hand[cid] < 0)
         if negative:
+            # The first of the lowest, so a tie names the same one every time.
             worst = min(negative, key=lambda cid: on_hand[cid])
             return PushQuantity.distrust(
                 reason=NEGATIVE_QUANTITY,
                 blamed_sku_code=codes.get(worst),
+                blamed_sku_codes=named(negative),
             )
 
         return PushQuantity.trust(

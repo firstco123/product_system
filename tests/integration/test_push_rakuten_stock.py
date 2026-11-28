@@ -301,3 +301,111 @@ async def test_limit_caps_the_masters_touched(factory) -> None:
     )
 
     assert fake.calls == [("10048", "1147", 1)]
+
+
+# ---------- holds and "-" keys (s8) ----------
+
+
+async def _hold(factory, code: str) -> None:
+    from datetime import UTC, datetime
+
+    async with factory() as session, session.begin():
+        master = (
+            await session.execute(select(MasterSku).where(MasterSku.sku_code == code))
+        ).scalar_one()
+        master.stock_push_paused_at = datetime(2026, 11, 27, 14, 36, tzinfo=UTC)
+        master.stock_push_paused_reason = "手動運用"
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_sku_on_a_held_master_is_refused_and_nothing_is_written(
+    factory, capsys, dry_run: bool
+) -> None:
+    """D-7: `--sku N29silver` used to write a held master without a word. The
+    whole run now stops, dry run included, so the preview agrees with the push."""
+    from app.cli.push_rakuten_stock import EXIT_HELD
+
+    await _master(factory, "N29silver", stock=5, rakuten=("056", "1444"))
+    await _master(factory, "N55gold", stock=6, rakuten=("10048", "1147"))
+    await _hold(factory, "N29silver")
+    fake = _RakutenFake()
+
+    code = await run(
+        sku_codes=["N55gold", "N29silver"],
+        push_all=False,
+        limit=None,
+        dry_run=dry_run,
+        triggered_by="t",
+        session_factory=factory,
+        adapter=fake,
+    )
+
+    out = capsys.readouterr().out
+    assert code == EXIT_HELD
+    assert fake.calls == []
+    assert "N29silver" in out and "--include-held" in out
+    async with factory() as session:
+        assert (await session.execute(select(SyncAttempt))).scalars().all() == []
+
+
+async def test_include_held_writes_the_named_held_master(factory) -> None:
+    await _master(factory, "N29silver", stock=5, rakuten=("056", "1444"))
+    await _hold(factory, "N29silver")
+    fake = _RakutenFake()
+
+    code = await run(
+        sku_codes=["N29silver"],
+        push_all=False,
+        limit=None,
+        dry_run=False,
+        triggered_by="t",
+        include_held=True,
+        session_factory=factory,
+        adapter=fake,
+    )
+
+    assert code == EXIT_OK
+    assert fake.calls == [("056", "1444", 5)]
+
+
+async def test_all_still_leaves_a_held_master_alone(factory) -> None:
+    await _master(factory, "N29silver", stock=5, rakuten=("056", "1444"))
+    await _master(factory, "N55gold", stock=6, rakuten=("10048", "1147"))
+    await _hold(factory, "N29silver")
+    fake = _RakutenFake()
+
+    code = await run(
+        sku_codes=[],
+        push_all=True,
+        limit=None,
+        dry_run=False,
+        triggered_by="t",
+        session_factory=factory,
+        adapter=fake,
+    )
+
+    assert code == EXIT_OK
+    assert fake.calls == [("10048", "1147", 6)]
+
+
+async def test_a_dash_key_is_not_written_by_the_single_path_either(factory, capsys) -> None:
+    """Both write paths screen through `push_safety`, so neither sends the 28
+    "-" rows a figure until they are decided."""
+    await _master(factory, "B48gold", stock=166, rakuten=[("10095", "-gold"), ("10138", "1800")])
+    fake = _RakutenFake()
+
+    code = await run(
+        sku_codes=["B48gold"],
+        push_all=False,
+        limit=None,
+        dry_run=False,
+        triggered_by="t",
+        session_factory=factory,
+        adapter=fake,
+    )
+
+    out = capsys.readouterr().out
+    assert code == EXIT_OK
+    assert fake.calls == [("10138", "1800", 166)]
+    assert "中止 1ページ" in out
+    assert "「-」で始まる行" in out

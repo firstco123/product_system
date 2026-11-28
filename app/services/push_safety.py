@@ -43,6 +43,18 @@ ONE MASTER ACROSS SEVERAL SKUs OF ONE PAGE HAS NO CORRECT QUANTITY
     read, and two SKUs holding 4 apiece this morning still cannot both be set
     from one figure tomorrow.
 
+A SKU管理番号 STARTING WITH "-" IS HELD BACK UNTIL IT IS DECIDED
+
+    28 live SKU-level Rakuten rows have one, such as 10095/-gold or
+    10138/-gold-B54, on 18 masters (BigQuery, 11/28). The shape is legal (RMS
+    takes letters, digits, - and _), but what each of these rows should carry
+    has not been settled: two of them are the B47 bangle on page 10097, mapped
+    to Rakuten-only duplicates that the relink cannot repoint (D22). Until that
+    is decided (docs/42 §7) neither Rakuten write path sends them a figure, and
+    the comparison report names them with RMS's current figure beside each. The
+    page-level rows whose 商品管理番号 starts with "-" were never written: a
+    page-level row is skipped whatever its key.
+
 Screening is a pure function over the target list so that a dry run and a real
 push reach the same verdict. A gate that only engages on the real push is a gate
 the operator cannot preview, which is how the thing it prevents gets discovered
@@ -64,6 +76,7 @@ RAKUTEN = "rakuten"
 #: Stable slugs, so logs and tests name a reason instead of matching prose.
 PAGE_LEVEL_ROW = "page_level_row"
 COARSE_MASTER = "coarse_master"
+DASH_PREFIXED_KEY = "dash_prefixed_key"
 
 #: Re-exported so screening has one import surface, even though these two are
 #: decided in `inventory` rather than here. They cannot live in this module:
@@ -156,6 +169,18 @@ def _coarse_master_refusals(channel_sku: str, keys: Sequence[str]) -> list[Refus
     ]
 
 
+def _dash_key_refusal(channel_sku: str, key: str) -> Refusal:
+    return Refusal(
+        channel_sku=channel_sku,
+        variant_key=key,
+        code=DASH_PREFIXED_KEY,
+        message=(
+            f"商品管理番号 {channel_sku} のSKU管理番号「{key}」は「-」で始まります。"
+            "この形のSKU管理番号は扱いが決まるまで、在庫を書き込みません。"
+        ),
+    )
+
+
 def screen_targets(targets: Sequence[ChannelTarget], *, channel: str) -> Screened:
     """Split a master's targets into what to write, what to skip, and what to stop on.
 
@@ -181,13 +206,18 @@ def screen_targets(targets: Sequence[ChannelTarget], *, channel: str) -> Screene
             # mypy cannot see that through the comprehension above.
             keys = [r.variant_key for r in variants if r.variant_key is not None]
             screened.blocked.extend(_coarse_master_refusals(channel_sku, keys))
-        else:
-            screened.targets.extend(variants)
+            continue
+        for row in variants:
+            if row.variant_key is not None and row.variant_key.startswith("-"):
+                screened.blocked.append(_dash_key_refusal(channel_sku, row.variant_key))
+            else:
+                screened.targets.append(row)
     return screened
 
 
 __all__ = [
     "COARSE_MASTER",
+    "DASH_PREFIXED_KEY",
     "NEGATIVE_QUANTITY",
     "PAGE_LEVEL_ROW",
     "RAKUTEN",

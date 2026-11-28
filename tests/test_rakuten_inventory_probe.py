@@ -590,3 +590,100 @@ def test_a_bad_pair_request_stops_before_anything_is_sent(
     monkeypatch.setattr(probe, "run", never)
     assert probe.main(argv) == 2
     assert capsys.readouterr().out == ""
+
+
+# --- bulk-get: the read the batched push and its report share (D-5) ---------
+
+
+def test_the_bulk_get_path_is_a_read_only_post_and_the_same_url() -> None:
+    """The batched push reads through this reader, so the one POST it needs must
+    be one the reader allows, and the URL the contract module names."""
+    from app.adapters import rakuten_bulk_get
+
+    assert probe.BULK_GET_PATH in RmsReader.READ_ONLY_POSTS
+    host = "https://api.rms.rakuten.co.jp"
+    assert host + rakuten_bulk_get.BULK_GET_PATH == probe.API_HOST + probe.BULK_GET_PATH
+
+
+class _Rms:
+    """bulk-get as RMS answers it: listed pairs only, keys stored lowercased."""
+
+    def __init__(self, stock: dict[tuple[str, str], int], statuses: list[int] | None = None):
+        self.stock = stock
+        self.statuses = statuses or []
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if self.statuses:
+            status = self.statuses.pop(0)
+            if status != 200:
+                return httpx.Response(status, json={"errors": [{"code": "E", "message": "x"}]})
+        asked = json.loads(request.content)["inventories"]
+        listed = [
+            {
+                "manageNumber": a["manageNumber"],
+                "variantId": a["variantId"],
+                "quantity": self.stock[(a["manageNumber"], a["variantId"])],
+                "updated": "2026-11-28T10:00:00+09:00",
+            }
+            for a in asked
+            if (a["manageNumber"], a["variantId"]) in self.stock
+        ]
+        return httpx.Response(200, json={"inventories": listed})
+
+
+async def _read(rms: _Rms, pairs: list[tuple[str, str]]) -> dict[Any, Any]:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(rms)) as client:
+        reader = RmsReader(service_secret="s", license_key="k", client=client)
+        return await reader.read_stock(pairs)
+
+
+async def test_read_stock_posts_bulk_get_in_the_stored_form() -> None:
+    rms = _Rms({("10111c", "gold-m-b50"): 3})
+    records = await _read(rms, [("10111C", "gold-m-B50"), ("10111c", "nope")])
+
+    assert [(r.method, r.url.path) for r in rms.requests] == [
+        ("POST", "/es/2.0/inventories/bulk-get")
+    ]
+    assert json.loads(rms.requests[0].content) == {
+        "inventories": [
+            {"manageNumber": "10111c", "variantId": "gold-m-b50"},
+            {"manageNumber": "10111c", "variantId": "nope"},
+        ]
+    }
+    assert records[("10111c", "gold-m-b50")].quantity == 3
+    assert records[("10111c", "nope")].record == "missing"
+
+
+async def test_read_stock_asks_a_thousand_pairs_a_request() -> None:
+    """About 1,200 live pairs are two reads, not 1,200."""
+    stock = {("p", str(i)): i for i in range(1203)}
+    rms = _Rms(stock)
+    records = await _read(rms, list(stock))
+
+    assert [len(json.loads(r.content)["inventories"]) for r in rms.requests] == [1000, 203]
+    assert len(records) == 1203
+
+
+async def test_read_stock_sends_a_failed_request_once_more() -> None:
+    rms = _Rms({("1", "2"): 5}, statuses=[503])
+    records = await _read(rms, [("1", "2")])
+    assert len(rms.requests) == 2
+    assert records[("1", "2")].quantity == 5
+
+
+async def test_read_stock_does_not_retry_a_refusal_and_reads_it_as_unknown() -> None:
+    """A 401 is an answer: retrying cannot change it, and it settles nothing."""
+    rms = _Rms({("1", "2"): 5}, statuses=[401])
+    records = await _read(rms, [("1", "2")])
+    assert len(rms.requests) == 1
+    assert records[("1", "2")].record == "unknown"
+    assert records[("1", "2")].quantity is None
+
+
+async def test_read_stock_reads_a_second_failure_as_unknown() -> None:
+    rms = _Rms({("1", "2"): 5}, statuses=[503, 503])
+    records = await _read(rms, [("1", "2")])
+    assert len(rms.requests) == 2
+    assert records[("1", "2")].record == "unknown"

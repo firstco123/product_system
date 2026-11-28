@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from app.csv_export import UTF8_BOM, csv_body, csv_response, write_csv
+from app.csv_export import UTF8_BOM, csv_body, csv_response, excel_text, write_csv
 
 pytestmark = pytest.mark.unit
 
@@ -92,3 +92,30 @@ def test_write_csv_round_trips_through_a_reader(tmp_path: Path) -> None:
 def test_write_csv_creates_the_directory(tmp_path: Path) -> None:
     path = write_csv(tmp_path / "deep" / "er" / "sheet.csv", csv_body(["a"], [["x"]]))
     assert path.exists()
+
+
+# ---------- identifiers Excel would rewrite ----------
+
+
+@pytest.mark.parametrize(
+    ("value", "cell"),
+    [
+        ("-gold", '="-gold"'),  # a formula to Excel: #NAME?
+        ("0013", '="0013"'),  # a number to Excel: 13
+        ("10048", '="10048"'),
+        ("=1+1", '="=1+1"'),
+        ("@x", '="@x"'),
+        ("+1", '="+1"'),
+        ('1"2', '="1""2"'),
+        ("N55gold", "N55gold"),
+        ("gold-m-B50", "gold-m-B50"),
+        ("", ""),
+    ],
+)
+def test_excel_text_wraps_only_what_excel_would_rewrite(value: str, cell: str) -> None:
+    assert excel_text(value) == cell
+
+
+def test_an_excel_text_cell_survives_the_csv_writer() -> None:
+    body = csv_body(["SKU管理番号"], [[excel_text("-gold")], [excel_text("0013")]])
+    assert list(csv.reader(io.StringIO(body)))[1:] == [['="-gold"'], ['="0013"']]

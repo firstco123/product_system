@@ -59,10 +59,41 @@ _ERROR_GUIDANCE: dict[str, str] = {
 }
 _ERROR_GUIDANCE_DEFAULT = "在庫の同期に失敗しました。詳細を確認のうえ再実行してください。"
 
+# The batched Rakuten push's own codes (push_rakuten_stock --batch, and the hourly
+# job), which come from its read-back, not from an exception. Checked before the
+# HTTP heuristics below, because their messages carry stock figures, and a figure
+# such as 500 would otherwise read as a server error. 再実行 resends through the
+# single PUT, which reads nothing back, so a pair RMS has no record for would come
+# back 成功 while its stock lands on nothing: that one says not to retry.
+_BATCH_PUSH_GUIDANCE: dict[str, str] = {
+    "read_back_missing": (
+        "書き込み後に読み戻したところ、楽天にこの組の在庫レコードがありませんでした。"
+        "対応づけが楽天側の商品管理番号・SKU管理番号と合っていない可能性があります。"
+        "再実行すると成功と表示されますが在庫は反映されないため、再実行せずに"
+        "技術担当へご連絡ください。"
+    ),
+    "read_back_mismatch": (
+        "書き込み後に読み戻した楽天の在庫数が、書き込んだ数と一致しませんでした。"
+        "直後に楽天で注文が入った場合にも起こります。楽天の在庫数を確認し、"
+        "続く場合は技術担当へご連絡ください。"
+    ),
+    "read_back_unreadable": (
+        "書き込み後に楽天の在庫数を読み取れず、反映されたか確認できませんでした。"
+        "時間をおいて楽天の在庫数を確認し、続く場合は技術担当へご連絡ください。"
+    ),
+    "interrupted": (
+        "一括書き込みの実行が途中で止まり、楽天に反映されたか確認できていません。"
+        "楽天の在庫数を確認し、技術担当へご連絡ください。"
+    ),
+}
+
 
 def localize_error(error_code: str | None, error_message: str | None) -> str:
     """Plain-Japanese guidance for an operator, chosen from the error_code and,
     for HTTP failures, refined by well-known status codes in the message."""
+    batch_guidance = _BATCH_PUSH_GUIDANCE.get(error_code or "")
+    if batch_guidance is not None:
+        return batch_guidance
     msg = error_message or ""
     if error_code in {"HTTPStatusError", "HTTPError"} or any(
         c in msg for c in ("429", "500", "502", "503", "401", "403")
