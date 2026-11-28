@@ -30,10 +30,23 @@ nothing — the same failure by a different route, plus a MappingAlert per order
 
 WHAT A PAUSE DOES NOT STOP
 
-Operator-driven writes, on purpose. The 同期エラー screen's 再実行 button and an
-approved reconcile adjustment are a person asking for one write with the number
-in front of them. A pause protects against the unattended hourly job; it is not
-a lock against the operator.
+A person asking for one write. A pause protects against the unattended jobs; it
+is not a lock against the operator. The routes that still write a held master:
+
+* the 同期エラー screen's 再実行 button, which calls `push_single` directly
+  (`app/ui/routes/sync_errors.py`);
+* `push_rakuten_stock --sku <held sku> --include-held`. Without --include-held
+  it refuses a held master, dry run included, from s8 on; before s8, `--sku`
+  alone wrote it;
+* the manual verify job, `scripts/verify_push.py` (Cloud Run job
+  product-system-verify-push), which calls `push_single` directly;
+* a one-off that writes figures an operator names to named Rakuten pairs, such
+  as the N55 restore (`set_rakuten_pair_stock`), which shows a hold but does
+  not refuse it.
+
+Approving or finalizing a reconcile or stocktake diff is NOT one of them. It
+writes only our database and pushes nothing anywhere, so there is no write for
+it to bypass a hold with. (This docstring said otherwise until s8.)
 
 Usage (always via scripts/run_cli.ps1 — there is no local product_system DB):
     # 48件を確認する (読み取りのみ)

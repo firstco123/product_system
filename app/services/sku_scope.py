@@ -148,10 +148,16 @@ def auto_push_conditions() -> list[ColumnElement[bool]]:
     must keep listing it. The ONLY thing it is excluded from is an unattended
     write to a channel.
 
-    Operator-driven pushes are deliberately not filtered by this. The 同期エラー
-    screen's 再実行 button and an approved reconcile adjustment are a person
-    asking for one write with the number in front of them; a pause is protection
-    from the unattended hourly job, not a lock against the operator.
+    Operator-driven pushes are deliberately not filtered by this: a pause is
+    protection from the unattended jobs, not a lock against the operator. The
+    manual routes that write a held master are the 同期エラー screen's 再実行
+    button and `scripts/verify_push.py`, both through `push_single`, and
+    `push_rakuten_stock --sku` with `--include-held`, which without it refuses
+    a held master (s8). `app.cli.pause_stock_push` lists them all.
+
+    Approving or finalizing a reconcile diff is not among them. It writes only
+    our database and pushes nothing to any channel, so it has nothing to bypass
+    a hold with. (This docstring said otherwise until s8.)
     """
     return [MasterSku.stock_push_paused_at.is_(None)]
 
