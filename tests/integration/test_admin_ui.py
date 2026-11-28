@@ -1056,6 +1056,133 @@ async def test_sync_errors_retry_rejects_non_failed(admin_client, _test_engine) 
     assert "notfailed" in r.headers["location"]
 
 
+async def _seed_push(
+    factory,
+    sku_id: int,
+    *,
+    status: str,
+    channel: str = "rakuten",
+    variant_key: str = "1149",
+    triggered_by: str = "cli",
+) -> int:
+    """A push row as push_single leaves one, for the Rakuten pair 10048c:<key>."""
+    async with factory() as session, session.begin():
+        attempt = SyncAttempt(
+            attempt_type="push_inventory",
+            channel=channel,
+            master_sku_id=sku_id,
+            payload={
+                "channel_sku": "10048c",
+                "variant_key": variant_key,
+                "quantity": 10,
+                "triggered_by": triggered_by,
+            },
+            status=status,
+            error_code="RakutenTransientError" if status == "failed" else None,
+            error_message="HTTP 503" if status == "failed" else None,
+        )
+        session.add(attempt)
+        await session.flush()
+        return attempt.id
+
+
+def _retry_form(attempt_id: int) -> str:
+    return f'action="/admin/sync-errors/{attempt_id}/retry"'
+
+
+async def test_sync_errors_never_retries_a_figure_named_by_hand(
+    admin_client, _test_engine, monkeypatch
+) -> None:
+    """set_rakuten_pair_stock writes RMS's own figures back after P2-041. A
+    retry would push our ledger's figure instead, so its failed row shows why
+    and has no button, and a POST for it builds no adapter."""
+    from app.services.inventory_push import SET_RAKUTEN_PAIR_STOCK
+    from app.ui.routes import sync_errors as sync_errors_module
+
+    factory = async_sessionmaker(_test_engine, expire_on_commit=False, autoflush=False)
+    sku_id = await _seed_sku(factory, "N55gold", "N55 gold")
+    attempt_id = await _seed_push(
+        factory, sku_id, status="failed", triggered_by=SET_RAKUTEN_PAIR_STOCK
+    )
+    built: list[str] = []
+    monkeypatch.setattr(
+        sync_errors_module,
+        "build_retry_adapter",
+        lambda channel, settings: built.append(channel),
+    )
+
+    r = await admin_client.get("/admin/sync-errors", headers=_auth_header())
+    assert r.status_code == 200
+    assert _retry_form(attempt_id) not in r.text
+    assert "再実行不可" in r.text
+    assert "技術担当にご連絡ください" in r.text
+
+    r = await admin_client.post(
+        f"/admin/sync-errors/{attempt_id}/retry",
+        headers=_auth_header(),
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert "namedbyhand" in r.headers["location"]
+    assert built == []
+    async with factory() as session:
+        rows = (await session.execute(select(SyncAttempt.id))).scalars().all()
+    assert rows == [attempt_id]
+
+    r = await admin_client.get("/admin/sync-errors?flash=namedbyhand", headers=_auth_header())
+    assert "この記録は再実行できません" in r.text
+
+
+async def test_sync_errors_never_retries_an_older_push_a_named_figure_replaced(
+    admin_client, _test_engine, monkeypatch
+) -> None:
+    """The test's own failed write is older than the figure set by hand on the
+    same master, so retrying it would undo the restore. A push after the
+    restore, and the master's Shopify row, keep their button."""
+    from app.services.inventory_push import SET_RAKUTEN_PAIR_STOCK
+    from app.ui.routes import sync_errors as sync_errors_module
+
+    factory = async_sessionmaker(_test_engine, expire_on_commit=False, autoflush=False)
+    sku_id = await _seed_sku(factory, "N55gold", "N55 gold")
+    shopify_old = await _seed_push(factory, sku_id, status="failed", channel="shopify")
+    test_failed = await _seed_push(factory, sku_id, status="failed")
+    # The restore wrote the master's other pair, not the one that failed.
+    await _seed_push(
+        factory, sku_id, status="succeeded", variant_key="1147", triggered_by=SET_RAKUTEN_PAIR_STOCK
+    )
+    later = await _seed_push(factory, sku_id, status="failed")
+    built: list[str] = []
+
+    def build(channel, settings):
+        built.append(channel)
+        return None
+
+    monkeypatch.setattr(sync_errors_module, "build_retry_adapter", build)
+
+    r = await admin_client.get("/admin/sync-errors", headers=_auth_header())
+    assert r.status_code == 200
+    assert _retry_form(test_failed) not in r.text
+    assert _retry_form(later) in r.text
+    assert _retry_form(shopify_old) in r.text
+    assert "その後に技術担当が指定して書き込んでいます" in r.text
+
+    r = await admin_client.post(
+        f"/admin/sync-errors/{test_failed}/retry",
+        headers=_auth_header(),
+        follow_redirects=False,
+    )
+    assert "namedbyhand" in r.headers["location"]
+    assert built == []
+    # The newer push is still retried as before (here it stops at nocreds).
+    r = await admin_client.post(
+        f"/admin/sync-errors/{later}/retry",
+        headers=_auth_header(),
+        follow_redirects=False,
+    )
+    assert "nocreds" in r.headers["location"]
+    assert built == ["rakuten"]
+
+
 # --------------------------------------------------------------------------- #
 # リコンサイル / 在庫CSV取込                                                     #
 # --------------------------------------------------------------------------- #

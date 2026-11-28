@@ -144,6 +144,9 @@ PLAN_THEN_APPLY = (
     # Its lock, breakdown and writes are one transaction only because the
     # commit closes the transaction the reads opened.
     "app/cli/split_shared_stock.py",
+    # Its mapping reads open the transaction that its first sync_attempts row
+    # commits; each later row is committed on its own.
+    "app/cli/set_rakuten_pair_stock.py",
 )
 
 

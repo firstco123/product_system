@@ -28,7 +28,7 @@ param(
 
 # 既定で参照のみ、--apply を付けたときだけ書き込むCLI。
 # マスタ行を新規作成するため、フラグなしの実行が安全側になるよう反転させてある。
-$APPLY_OPT_IN = @("sync_shopify_masters", "link_shared_stock", "create_rakuten_variant_masters", "relink_rakuten_mapping", "create_gift_sets", "pause_stock_push", "cancel_reconcile_runs", "split_shared_stock")
+$APPLY_OPT_IN = @("sync_shopify_masters", "link_shared_stock", "create_rakuten_variant_masters", "relink_rakuten_mapping", "create_gift_sets", "pause_stock_push", "cancel_reconcile_runs", "split_shared_stock", "set_rakuten_pair_stock")
 
 # 本番の店舗ページに在庫を書き込むCLI。--apply フラグは持たないが、既定の本実行が
 # そのまま公開在庫の書き換えになるため、-DryRun でも -Apply でもない実行を拒否する。

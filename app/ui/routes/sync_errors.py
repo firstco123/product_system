@@ -6,16 +6,28 @@ channel, read a Japanese explanation of the cause, and re-run the push
 with one click. A retry re-pushes the SKU's CURRENT authoritative
 quantity (derived for bundles, snapshot for normal SKUs), links the new
 attempt to the failed one via `parent_attempt_id`, and lands back here.
+
+Two kinds of failed row are never retried, because re-pushing our ledger's
+figure is exactly wrong for them (`retry_block`):
+
+* a row of `set_rakuten_pair_stock`, which writes figures an operator names
+  (RMS's own, put back after P2-041), not our ledger's;
+* an older failed push to a channel and master that command has written since.
+  After P2-041 that is the test's own failed write: retrying it would put our
+  figure back on the pages the command has just restored.
+
+Both show why instead of the button, and a POST for one is refused.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Iterable, Mapping
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import RedirectResponse, Response
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import __version__
@@ -29,7 +41,12 @@ from app.models import (
 )
 from app.notifications.slack import get_slack_notifier
 from app.services import InventoryService
-from app.services.inventory_push import InventoryPushService, PushRequest
+from app.services.inventory_push import (
+    SET_RAKUTEN_PAIR_STOCK,
+    InventoryPushService,
+    PushRequest,
+    figure_named_by_hand,
+)
 from app.ui.auth import OperatorDep
 from app.ui.deps import templates
 
@@ -74,6 +91,65 @@ def localize_error(error_code: str | None, error_message: str | None) -> str:
         if any(c in msg for c in ("500", "502", "503")):
             return "チャネル側で一時的な障害が発生しています。時間をおいて再実行してください。"
     return _ERROR_GUIDANCE.get(error_code or "", _ERROR_GUIDANCE_DEFAULT)
+
+
+# Why `retry_block` keeps the button off a row, in the operator's words.
+_NAMED_BY_HAND = (
+    "技術担当が楽天の在庫数を指定して書き込んだ記録です。再実行すると当社の在庫数で"
+    "上書きしてしまうため、この画面からは再実行できません。技術担当にご連絡ください。"
+)
+_SET_BY_HAND_SINCE = (
+    "この商品の楽天の在庫数は、その後に技術担当が指定して書き込んでいます。再実行すると"
+    "当社の在庫数で上書きしてしまうため、この画面からは再実行できません。"
+    "技術担当にご連絡ください。"
+)
+
+
+async def newest_named_by_hand(
+    session: AsyncSession, masters: Iterable[int]
+) -> dict[tuple[str, int], int]:
+    """The newest set_rakuten_pair_stock row per (channel, master), whatever its
+    status, among these masters."""
+    wanted = sorted(set(masters))
+    if not wanted:
+        return {}
+    result = await session.execute(
+        select(SyncAttempt.channel, SyncAttempt.master_sku_id, func.max(SyncAttempt.id))
+        .where(
+            SyncAttempt.master_sku_id.in_(wanted),
+            SyncAttempt.attempt_type == SyncAttemptTypeEnum.PUSH_INVENTORY.value,
+            SyncAttempt.payload.contains({"triggered_by": SET_RAKUTEN_PAIR_STOCK}),
+        )
+        .group_by(SyncAttempt.channel, SyncAttempt.master_sku_id)
+    )
+    return {
+        (channel, master): int(newest)
+        for channel, master, newest in result.all()
+        if channel is not None and master is not None and newest is not None
+    }
+
+
+def retry_block(
+    *,
+    attempt_id: int,
+    channel: str | None,
+    master_sku_id: int | None,
+    payload: Mapping[str, Any] | None,
+    newest_by_hand: Mapping[tuple[str, int], int],
+) -> str | None:
+    """Why 再実行 must not run for this row, or None when it may.
+
+    `newest_by_hand` is `newest_named_by_hand` for the row's master. A retry
+    pushes our ledger's figure, so it is wrong for a figure named by hand, and
+    wrong for an older failed push the named figures have since replaced.
+    """
+    if figure_named_by_hand(payload):
+        return _NAMED_BY_HAND
+    if channel is not None and master_sku_id is not None:
+        newest = newest_by_hand.get((channel, master_sku_id))
+        if newest is not None and newest > attempt_id:
+            return _SET_BY_HAND_SINCE
+    return None
 
 
 @router.get("")
@@ -121,9 +197,30 @@ async def sync_errors_list(
     has_next = len(rows) > PAGE_SIZE
     rows = rows[:PAGE_SIZE]
 
-    items = [
-        {**dict(r), "guidance": localize_error(r["error_code"], r["error_message"])} for r in rows
-    ]
+    newest_by_hand = await newest_named_by_hand(
+        session,
+        (
+            r["master_sku_id"]
+            for r in rows
+            if r["status"] == SyncAttemptStatusEnum.FAILED.value and r["master_sku_id"] is not None
+        ),
+    )
+    items = []
+    for r in rows:
+        block = retry_block(
+            attempt_id=r["id"],
+            channel=r["channel"],
+            master_sku_id=r["master_sku_id"],
+            payload=r["payload"],
+            newest_by_hand=newest_by_hand,
+        )
+        items.append(
+            {
+                **dict(r),
+                "guidance": block or localize_error(r["error_code"], r["error_message"]),
+                "retryable": block is None,
+            }
+        )
 
     base: dict[str, str | int] = {
         "status": status,
@@ -219,6 +316,19 @@ async def sync_errors_retry(
             and bool(channel)
             and bool(channel_sku)
         )
+        # Before any adapter exists: the button is hidden for these rows, and
+        # this refuses a POST that does not go through the page.
+        block = retry_block(
+            attempt_id=attempt.id,
+            channel=channel,
+            master_sku_id=master_sku_id,
+            payload=attempt.payload,
+            newest_by_hand=await newest_named_by_hand(
+                session, [master_sku_id] if master_sku_id is not None else []
+            ),
+        )
+    if block is not None:
+        return RedirectResponse(url="/admin/sync-errors?flash=namedbyhand", status_code=303)
     if not retryable or channel is None or master_sku_id is None or channel_sku is None:
         return RedirectResponse(url="/admin/sync-errors?flash=notretryable", status_code=303)
 
@@ -271,6 +381,13 @@ def _flash(token: str | None, detail: str | None = None) -> dict[str, str] | Non
         "notfound": ("error", "対象の同期記録が見つかりません。"),
         "notfailed": ("error", "失敗状態の記録のみ再実行できます。"),
         "notretryable": ("error", "この記録は再実行できません(在庫Push以外、または情報不足)。"),
+        "namedbyhand": (
+            "error",
+            (
+                "この記録は再実行できません。楽天の在庫数を技術担当が指定して書き込んでおり、"
+                "再実行すると当社の在庫数で上書きしてしまうためです。技術担当にご連絡ください。"
+            ),
+        ),
         "nocreds": ("error", "チャネルの認証情報が未設定のため再実行できません。"),
         "refused": (
             "warning",

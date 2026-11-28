@@ -63,7 +63,10 @@
 {% endmacro %}
 
 {% macro retry_form(row) %}
-  {% if row.status == 'failed' and row.attempt_type == 'push_inventory' and row.master_sku_id and row.channel %}
+  {# retryable is false where a retry would overwrite a figure named by hand (sync_errors.retry_block). #}
+  {% if row.status == 'failed' and row.attempt_type == 'push_inventory' and row.master_sku_id and row.channel and row.retryable == false %}
+    <span class="text-xs text-ink-500 whitespace-nowrap">再実行不可</span>
+  {% elif row.status == 'failed' and row.attempt_type == 'push_inventory' and row.master_sku_id and row.channel %}
     <form method="post" action="/admin/sync-errors/{{ row.id }}/retry"
           onsubmit="return confirm('SKU {{ row.sku_code }} の在庫を {{ row.channel | channel_label }} へ再実行します。よろしいですか？');">
       <button type="submit"

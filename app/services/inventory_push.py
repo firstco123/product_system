@@ -19,6 +19,7 @@ so a push and its audit row succeed or fail atomically.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -36,6 +37,19 @@ from app.notifications.slack import SlackNotifier
 from app.services.inventory import UNKNOWN_QUANTITY, InventoryService, PushQuantity
 
 log = get_logger(__name__)
+
+#: `triggered_by` on every row `app/cli/set_rakuten_pair_stock.py` leaves. That
+#: command writes figures an operator names (RMS's own, put back after P2-041),
+#: not our ledger's. It lives here because the 同期エラー screen has to recognise
+#: those rows too: its 再実行 derives the figure from our ledger again, so a
+#: retry would write our figure where the named one belongs.
+SET_RAKUTEN_PAIR_STOCK = "manual:set_rakuten_pair_stock"
+
+
+def figure_named_by_hand(payload: Mapping[str, Any] | None) -> bool:
+    """Whether a push row carries a figure an operator named, not our ledger's."""
+    trigger = (payload or {}).get("triggered_by")
+    return isinstance(trigger, str) and trigger == SET_RAKUTEN_PAIR_STOCK
 
 
 @dataclass(frozen=True, slots=True)
