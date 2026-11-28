@@ -15,6 +15,24 @@ against the real API rather than assumed:
    `variantId` we hold is a key of the item's `variants`, orders can be resolved
    and stock pushed against the same identifier.
 
+4. **What RMS holds for given pairs** (`--pair MANAGE:VARIANT`, repeatable; P2-041).
+   This mode skips 1-3 and reads nothing from our database. For each pair it
+   makes one variants.get, plus one item API read per product, and prints one
+   JSON line: whether RMS holds a stock record for the pair (`record`: present,
+   missing or unknown), its `quantity`, and whether the item API lists the SKU
+   on its product (`item_api`). Only a 200 carrying a whole-number quantity is
+   a record, and only the inventory service's own 404 is "missing". Anything
+   else, such as a 401, a gateway 404 or a timeout, is "unknown". `quantity` is
+   null for both missing and unknown, never 0.
+
+   The difference matters because this read is P2-041's existence proof. RMS
+   answers a write to a pair that does not exist with the same 204 as a real
+   write, keeps the value against nothing for 24 hours, then drops it
+   (rakuten_bulk_upsert). So a read after the write proves nothing on its own.
+   The read before the first write does, and so does the item API's SKU list
+   at any time. The exit status is 0 only when every pair has a record and is
+   listed.
+
 READ ONLY: GET requests only, at most one per second. Nothing is written to
 Rakuten or to our database. Order payloads are read for product-identity
 fields only (manageNumber, variantId, merchantDefinedSkuId) — never a
@@ -23,6 +41,8 @@ purchaser's name, address or phone.
     powershell -File scripts/run_cli.ps1 -Cli inspect_rakuten_inventory_api -WithRakuten
     powershell -File scripts/run_cli.ps1 -Cli inspect_rakuten_inventory_api -WithRakuten ^
         -Args "--samples 10"
+    powershell -File scripts/run_cli.ps1 -Cli inspect_rakuten_inventory_api -WithRakuten ^
+        -Args "--pair 10048:1147 --pair 10048c:1149"
 """
 
 from __future__ import annotations
@@ -30,8 +50,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import io
+import json
 import sys
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
@@ -40,6 +63,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.adapters import rakuten_bulk_upsert as bulk_upsert
 from app.config import get_settings
 from app.db import async_session_factory
 from app.logging import configure_logging, get_logger
@@ -238,7 +262,12 @@ def rakuten_error(body: Any) -> str:
 
 class RmsReader:
     """Read-only RMS client. GET, plus POST for the two `bulk-get` endpoints —
-    which are reads despite the verb. It can reach no endpoint that writes."""
+    which are reads despite the verb. It can reach no endpoint that writes.
+
+    Every other method is refused whatever the path, and so is a POST anywhere
+    else. For --pair that is the whole guard: the single-SKU stock write is a
+    PUT to the very URL variants.get reads, so only the method tells them apart.
+    """
 
     #: POST is allowed ONLY to these. `bulk-upsert` writes stock and is absent on
     #: purpose: a typo in a manage number there would zero a live product's stock.
@@ -258,14 +287,17 @@ class RmsReader:
         self._first = True
 
     async def call(self, method: str, path: str, body: dict[str, Any] | None = None) -> Probe:
-        if method == "POST" and path not in self.READ_ONLY_POSTS:
-            raise ValueError(f"this probe may not POST to {path}")
+        # httpx sends the method upper-cased, so it is checked, and sent, that
+        # way: "post" must not slip past a check for "POST" and still go out.
+        verb = method.upper()
+        if verb != "GET" and not (verb == "POST" and path in self.READ_ONLY_POSTS):
+            raise ValueError(f"this probe may not {verb} {path}")
         if not self._first:
             await asyncio.sleep(CALL_INTERVAL)
         self._first = False
         try:
             resp = await self._client.request(
-                method, API_HOST + path, headers=self._headers, json=body, timeout=30.0
+                verb, API_HOST + path, headers=self._headers, json=body, timeout=30.0
             )
         except httpx.HTTPError as exc:
             return Probe(status=0, body=None, error=f"{type(exc).__name__}: {exc}"[:200])
@@ -507,6 +539,168 @@ async def probe_sample(rms: RmsReader, ref: VariantRef) -> SampleResult:
     )
 
 
+# --- 4. --pair: what RMS holds for given pairs (P2-041) ----------------------------
+
+
+#: `record` for one pair. Only the first two are answers; "unknown" says why not.
+RECORD_PRESENT = "present"
+RECORD_MISSING = "missing"
+RECORD_UNKNOWN = "unknown"
+
+#: `item_api`: whether the item API lists the pair's SKU on its product.
+ITEM_LISTED = "listed"
+ITEM_NOT_LISTED = "not_listed"
+ITEM_UNKNOWN = "unknown"
+
+#: At about one call a second, 100 pairs take two to four minutes.
+MAX_PAIRS = 100
+
+
+@dataclass(frozen=True, slots=True)
+class PairRecord:
+    """What variants.get said about one pair.
+
+    `quantity` is set for a record that exists and for nothing else. A missing
+    record and an unreadable answer both leave it None, never 0: 0 is a real
+    stock figure, and P2-041 reads "no record" as "this pair does not exist".
+    """
+
+    record: str
+    quantity: int | None
+    why: str = ""
+
+
+def _from_the_service(probe: Probe) -> bool:
+    """Whether a 404 came from the RMS service behind the gateway.
+
+    The gateway answers 404 GF0002 for a path that is not an endpoint, and
+    Apache answers 404 for a path that is not an RMS route at all (both
+    measured 2026-10-12). Neither says anything about the pair; only the
+    service's own 404 does.
+    """
+    return "istio" in probe.server.lower() and not probe.error.startswith("GF")
+
+
+def pair_record(probe: Probe) -> PairRecord:
+    """Read one variants.get answer strictly: anything that is not plainly a
+    record, or plainly no record, is unknown."""
+    if probe.status == 200:
+        quantity = (probe.body or {}).get("quantity")
+        if isinstance(quantity, int) and not isinstance(quantity, bool):
+            return PairRecord(RECORD_PRESENT, quantity)
+        return PairRecord(RECORD_UNKNOWN, None, "HTTP 200 without a whole-number quantity")
+    if probe.status == 404 and _from_the_service(probe):
+        return PairRecord(RECORD_MISSING, None, probe.error)
+    return PairRecord(RECORD_UNKNOWN, None, f"HTTP {probe.status} {probe.error}".strip())
+
+
+def item_listing(probe: Probe, variant_id: str) -> tuple[str, int | None]:
+    """Whether the item API lists `variant_id` on the product, and how many SKUs
+    the product has. RMS stores keys lowercased, so the lowercased id counts."""
+    if probe.ok and probe.body is not None:
+        body = probe.body
+        views = [
+            read_item(body, VariantRef("", candidate, ""))
+            for candidate in dict.fromkeys((variant_id, variant_id.lower()))
+        ]
+        listed = any(view.variant_id for view in views)
+        return (ITEM_LISTED if listed else ITEM_NOT_LISTED), views[0].variant_count
+    if probe.status == 404 and _from_the_service(probe):
+        # The product itself is not there, so neither is the SKU.
+        return ITEM_NOT_LISTED, None
+    return ITEM_UNKNOWN, None
+
+
+def _stamp(value: Any) -> str | None:
+    """A record's created/updated time as RMS wrote it, or None."""
+    return value[:40] if isinstance(value, str) else None
+
+
+def pair_line(manage_number: str, variant_id: str, inventory: Probe, item: Probe) -> dict[str, Any]:
+    """One pair as one JSON line. Inventory and item answers carry stock figures,
+    product data and timestamps only, so nothing printed here is personal."""
+    found = pair_record(inventory)
+    listed, variant_count = item_listing(item, variant_id)
+    body = inventory.body if found.record == RECORD_PRESENT and inventory.body else {}
+    return {
+        "manageNumber": manage_number,
+        "variantId": variant_id,
+        "record": found.record,
+        "quantity": found.quantity,
+        "updated": _stamp(body.get("updated")),
+        "created": _stamp(body.get("created")),
+        "inventory_status": inventory.status,
+        "inventory_error": found.why or None,
+        "item_api": listed,
+        "item_variant_count": variant_count,
+        "item_status": item.status,
+        "item_error": item.error or None,
+    }
+
+
+def pair_summary(lines: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    records = Counter(line["record"] for line in lines)
+    items = Counter(line["item_api"] for line in lines)
+    every = bool(lines) and records[RECORD_PRESENT] == items[ITEM_LISTED] == len(lines)
+    return {
+        "summary": True,
+        "pairs": len(lines),
+        "present": records[RECORD_PRESENT],
+        "missing": records[RECORD_MISSING],
+        "unknown": records[RECORD_UNKNOWN],
+        "item_listed": items[ITEM_LISTED],
+        "item_not_listed": items[ITEM_NOT_LISTED],
+        "item_unknown": items[ITEM_UNKNOWN],
+        "every_pair_present_and_listed": every,
+    }
+
+
+def _emit(line: dict[str, Any]) -> None:
+    sys.stdout.write(json.dumps(line, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+async def run_pairs(
+    pairs: Sequence[tuple[str, str]], *, transport: httpx.AsyncBaseTransport | None = None
+) -> int:
+    """Read each pair and print it as one JSON line, then a summary line.
+
+    GET only, through RmsReader, in the order given. Each product's item API
+    answer is read once and reused for its other pairs. `transport` is for tests.
+    """
+    settings = get_settings()
+    if not settings.rakuten_service_secret or not settings.rakuten_license_key:
+        print("  楽天の認証情報がありません。-WithRakuten を付けて実行してください。")
+        return 2
+
+    lines: list[dict[str, Any]] = []
+    items: dict[str, Probe] = {}
+    async with httpx.AsyncClient(transport=transport) as client:
+        rms = RmsReader(
+            service_secret=settings.rakuten_service_secret,
+            license_key=settings.rakuten_license_key,
+            client=client,
+        )
+        for manage_number, variant_id in pairs:
+            inventory = await rms.inventory(manage_number, variant_id)
+            if manage_number not in items:
+                items[manage_number] = await rms.item(manage_number)
+            line = pair_line(manage_number, variant_id, inventory, items[manage_number])
+            lines.append(line)
+            _emit(line)
+
+    summary = pair_summary(lines)
+    _emit(summary)
+    log.info(
+        "rakuten_inventory_api.pairs",
+        pairs=[f"{line['manageNumber']}:{line['variantId']}={line['record']}" for line in lines],
+        missing=summary["missing"],
+        unknown=summary["unknown"],
+        item_not_listed=summary["item_not_listed"],
+    )
+    return 0 if summary["every_pair_present_and_listed"] else 1
+
+
 # --- run ---------------------------------------------------------------------------
 
 
@@ -590,16 +784,77 @@ async def run(*, samples: int, scan: int) -> int:
     return 0
 
 
-def main() -> None:
+def _pair(value: str) -> tuple[str, str]:
+    """`--pair MANAGE:VARIANT`, checked against the key rules RMS itself applies."""
+    manage_number, sep, variant_id = value.strip().partition(":")
+    if not sep:
+        raise argparse.ArgumentTypeError(f"expected MANAGE:VARIANT, got {value!a}")
+    for label, key in (("manage number", manage_number), ("variant id", variant_id)):
+        if not bulk_upsert.KEY_CHARACTERS.fullmatch(key):
+            raise argparse.ArgumentTypeError(
+                f"the {label} in {value!a} must be letters, digits, - or _ only"
+            )
+        if len(key.encode()) > bulk_upsert.MAX_KEY_BYTES:
+            raise argparse.ArgumentTypeError(
+                f"the {label} in {value!a} is longer than {bulk_upsert.MAX_KEY_BYTES} bytes"
+            )
+    return manage_number, variant_id
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        description="Read-only probe of the Rakuten item and inventory APIs"
+        prog="inspect_rakuten_inventory_api",
+        description="Read-only probe of the Rakuten item and inventory APIs",
     )
-    p.add_argument("--samples", type=int, default=5, help="product+SKU pairs to look up")
-    p.add_argument("--scan", type=int, default=ORDER_SCAN_LIMIT, help="recent orders to scan")
-    args = p.parse_args()
+    p.add_argument("--samples", type=int, help="product+SKU pairs to look up (default 5)")
+    p.add_argument("--scan", type=int, help=f"recent orders to scan (default {ORDER_SCAN_LIMIT})")
+    p.add_argument(
+        "--pair",
+        action="append",
+        type=_pair,
+        default=[],
+        metavar="MANAGE:VARIANT",
+        help=(
+            "read the stock record RMS holds for this pair only (repeatable). Nothing is"
+            " read from the database, and a missing record prints as missing, never as 0"
+        ),
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="accepted so that run_cli.ps1 -DryRun works; this command never writes",
+    )
+    args = p.parse_args(argv)
+    if args.pair and (args.samples is not None or args.scan is not None):
+        p.error("--pair reads only the pairs given, so it takes no --samples or --scan")
+    args.pair = list(dict.fromkeys(args.pair))
+    if len(args.pair) > MAX_PAIRS:
+        p.error(f"at most {MAX_PAIRS} pairs per run")
+    return args
+
+
+def _utf8_stdout() -> None:
+    """The JSON lines are written unescaped. run_cli.ps1 sets PYTHONIOENCODING,
+    but a bare run redirected to a file on Windows would otherwise get the ANSI
+    code page and fail on the first Japanese character."""
+    stream = sys.stdout
+    if isinstance(stream, io.TextIOWrapper):
+        stream.reconfigure(encoding="utf-8")
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        args = parse_args(argv)
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else 2
+    _utf8_stdout()
     configure_logging("INFO")
-    sys.exit(asyncio.run(run(samples=max(1, min(args.samples, 30)), scan=args.scan)))
+    if args.pair:
+        return asyncio.run(run_pairs(args.pair))
+    samples = 5 if args.samples is None else args.samples
+    scan = ORDER_SCAN_LIMIT if args.scan is None else args.scan
+    return asyncio.run(run(samples=max(1, min(samples, 30)), scan=scan))
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

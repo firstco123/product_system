@@ -7,7 +7,10 @@ purchaser field, and it reports a missing permission as a missing permission.
 
 from __future__ import annotations
 
+import argparse
 import base64
+import json
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -252,11 +255,50 @@ async def test_the_probe_refuses_to_post_anywhere_that_writes() -> None:
     assert "bulk-upsert" not in str(recorder.requests[0].url)
 
 
+async def test_the_reader_sends_get_and_the_bulk_get_posts_and_nothing_else() -> None:
+    """The single-SKU stock write is a PUT to the very path variants.get reads,
+    so the method is all that keeps --pair a read. Any method but GET is
+    refused whatever the path, POST goes to bulk-get only, and a lower-case
+    verb is no way round it: httpx sends the method upper-cased."""
+    recorder = _Recorder({})
+    inventory = probe.INVENTORY_PATH.format(manage_number="10048", variant_id="1147")
+    item = probe.ITEM_PATH.format(manage_number="10048")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(recorder)) as client:
+        rms = RmsReader(service_secret="s", license_key="k", client=client)
+        for method, path in (
+            ("PUT", inventory),
+            ("PATCH", inventory),
+            ("DELETE", inventory),
+            ("POST", inventory),
+            ("PUT", item),
+            ("PATCH", item),
+            ("DELETE", item),
+            ("POST", item),
+            ("POST", "/2.0/inventories/bulk-upsert"),
+            ("post", "/2.0/inventories/bulk-upsert"),
+            ("put", inventory),
+            ("HEAD", inventory),
+            ("OPTIONS", inventory),
+            ("GET ", inventory),
+        ):
+            with pytest.raises(ValueError, match="may not"):
+                await rms.call(method, path, {"inventories": []})
+        assert recorder.requests == []
+        await rms.call("GET", inventory)
+        await rms.call("get", item)
+        await rms.call("POST", "/2.0/inventories/bulk-get", {"inventories": []})
+    assert [(r.method, r.url.path) for r in recorder.requests] == [
+        ("GET", "/es" + inventory),
+        ("GET", "/es" + item),
+        ("POST", "/es/2.0/inventories/bulk-get"),
+    ]
+
+
 async def test_every_grant_call_is_a_read() -> None:
     writes = [
         c
         for c in probe.grant_calls("10014", "1542")
-        if c.method != "GET" and c.path not in RmsReader.READ_ONLY_POSTS
+        if not (c.method == "GET" or (c.method == "POST" and c.path in RmsReader.READ_ONLY_POSTS))
     ]
     assert not writes, f"these would write: {[c.path for c in writes]}"
 
@@ -302,3 +344,249 @@ def test_the_preview_cannot_run_away() -> None:
     big = probe.Probe(200, {"inventories": [{"k": "v" * 50} for _ in range(400)]})
     assert len(big.summary) <= probe.BODY_PREVIEW
     assert "inventories[400]" in big.summary
+
+
+# --- --pair: P2-041 の存在確認 (読み取りのみ) --------------------------------
+
+
+def test_a_pair_is_split_into_its_manage_number_and_variant_id() -> None:
+    assert probe._pair("10048:1147") == ("10048", "1147")
+    assert probe._pair(" 10048c:1150\r\n") == ("10048c", "1150")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "10048",
+        ":1147",
+        "10048:",
+        "10048:11:47",
+        "100 48:1147",
+        "10048\n:1147",
+        "10048:1147\u3000x",
+        "a" * 33 + ":1",
+    ],
+)
+def test_a_pair_outside_the_rms_key_rules_is_refused(bad: str) -> None:
+    with pytest.raises(argparse.ArgumentTypeError):
+        probe._pair(bad)
+
+
+@pytest.mark.parametrize(
+    ("answer", "record", "quantity"),
+    [
+        (probe.Probe(200, {"quantity": 7}, server="istio-envoy"), "present", 7),
+        # A real zero is a record. Only a missing record is not.
+        (probe.Probe(200, {"quantity": 0}, server="istio-envoy"), "present", 0),
+        (probe.Probe(404, None, "GE0014 not found", "istio-envoy"), "missing", None),
+        # The gateway and Apache answer for the PATH, not the pair.
+        (probe.Probe(404, None, "GF0002 Not Found", "istio-envoy"), "unknown", None),
+        (probe.Probe(404, None, "", "Apache"), "unknown", None),
+        (probe.Probe(401, None, "GA0001 Un-Authorised", "istio-envoy"), "unknown", None),
+        (probe.Probe(200, {"quantity": "7"}, server="istio-envoy"), "unknown", None),
+        (probe.Probe(200, {"quantity": True}, server="istio-envoy"), "unknown", None),
+        (probe.Probe(200, {}, server="istio-envoy"), "unknown", None),
+        (probe.Probe(0, None, "ConnectTimeout: timed out"), "unknown", None),
+    ],
+)
+def test_only_a_quantity_is_a_record_and_only_the_services_404_is_missing(
+    answer: probe.Probe, record: str, quantity: int | None
+) -> None:
+    found = probe.pair_record(answer)
+    assert (found.record, found.quantity) == (record, quantity)
+
+
+def _istio(status: int, body: dict[str, Any]) -> httpx.Response:
+    return httpx.Response(status, json=body, headers={"server": "istio-envoy"})
+
+
+PAIR_INVENTORY = "/es/2.0/inventories/manage-numbers/{}/variants/{}"
+PAIR_ITEM = "/es/2.0/items/manage-numbers/{}"
+
+
+class _ByPath:
+    """RMS answering by EXACT path, so 10048 and 10048c cannot stand in for each other."""
+
+    def __init__(self, routes: dict[str, httpx.Response]) -> None:
+        self.routes = routes
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        missing = _istio(404, {"errors": [{"code": "GF0002", "message": "Not Found"}]})
+        return self.routes.get(request.url.path, missing)
+
+
+@pytest.fixture
+def rms_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    keys = SimpleNamespace(rakuten_service_secret="s\r\n", rakuten_license_key="k")
+    monkeypatch.setattr(probe, "get_settings", lambda: keys)
+
+    def no_database() -> Any:
+        raise AssertionError("--pair must not open a database session")
+
+    monkeypatch.setattr(probe, "async_session_factory", no_database)
+
+
+def _pair_output(capsys: pytest.CaptureFixture[str]) -> list[dict[str, Any]]:
+    lines = []
+    for raw in capsys.readouterr().out.splitlines():
+        try:
+            line = json.loads(raw)
+        except ValueError:
+            continue  # log output
+        if isinstance(line, dict) and "event" not in line:
+            lines.append(line)
+    return lines
+
+
+async def test_each_pair_is_read_and_a_missing_record_never_reads_as_zero(
+    rms_keys: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The P2-041 read: four pairs on two pages, as docs/42 §7 runs it."""
+    rms = _ByPath(
+        {
+            PAIR_INVENTORY.format("10048", "1147"): _istio(
+                200,
+                {
+                    "manageNumber": "10048",
+                    "variantId": "1147",
+                    "quantity": 3,
+                    "created": "2026-07-01T10:00:00+09:00",
+                    "updated": "2026-10-15T12:00:00+09:00",
+                },
+            ),
+            PAIR_INVENTORY.format("10048", "1148"): _istio(200, {"quantity": 0}),
+            PAIR_INVENTORY.format("10048c", "1149"): _istio(
+                404, {"errors": [{"code": "GE0014", "message": "not found"}]}
+            ),
+            PAIR_INVENTORY.format("10048c", "1150"): _istio(
+                401, {"errors": [{"code": "GA0001", "message": "Un-Authorised"}]}
+            ),
+            PAIR_ITEM.format("10048"): _istio(200, {"variants": {"1147": {}, "1148": {}}}),
+            PAIR_ITEM.format("10048c"): _istio(200, {"variants": {"1150": {}}}),
+        }
+    )
+    pairs = [("10048", "1147"), ("10048", "1148"), ("10048c", "1149"), ("10048c", "1150")]
+
+    code = await probe.run_pairs(pairs, transport=httpx.MockTransport(rms))
+
+    *lines, summary = _pair_output(capsys)
+    assert [(x["variantId"], x["record"], x["quantity"], x["item_api"]) for x in lines] == [
+        ("1147", "present", 3, "listed"),
+        ("1148", "present", 0, "listed"),
+        ("1149", "missing", None, "not_listed"),
+        ("1150", "unknown", None, "listed"),
+    ]
+    assert lines[0]["updated"] == "2026-10-15T12:00:00+09:00"
+    assert lines[2]["inventory_error"].startswith("GE0014")
+    assert lines[3]["inventory_status"] == 401
+    assert summary == {
+        "summary": True,
+        "pairs": 4,
+        "present": 2,
+        "missing": 1,
+        "unknown": 1,
+        "item_listed": 3,
+        "item_not_listed": 1,
+        "item_unknown": 0,
+        "every_pair_present_and_listed": False,
+    }
+    assert code == 1
+    # GET only, and one item read per product rather than per pair.
+    assert {r.method for r in rms.requests} == {"GET"}
+    paths = [r.url.path for r in rms.requests]
+    assert paths.count(PAIR_ITEM.format("10048")) == paths.count(PAIR_ITEM.format("10048c")) == 1
+    assert len(paths) == 6
+
+
+async def test_every_pair_present_and_listed_exits_0(
+    rms_keys: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rms = _ByPath(
+        {
+            PAIR_INVENTORY.format("10048", "1147"): _istio(200, {"quantity": 10}),
+            PAIR_ITEM.format("10048"): _istio(200, {"variants": {"1147": {}}}),
+        }
+    )
+    assert await probe.run_pairs([("10048", "1147")], transport=httpx.MockTransport(rms)) == 0
+    *_, summary = _pair_output(capsys)
+    assert summary["every_pair_present_and_listed"] is True
+
+
+async def test_a_sku_missing_from_the_item_is_not_proven_even_with_a_record(
+    rms_keys: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A record can be an orphan left by a write to a pair that does not exist,
+    kept for 24 hours. The item API's SKU list is what shows the pair is real."""
+    rms = _ByPath(
+        {
+            PAIR_INVENTORY.format("10048", "9999"): _istio(200, {"quantity": 10}),
+            PAIR_ITEM.format("10048"): _istio(200, {"variants": {"1147": {}}}),
+        }
+    )
+    assert await probe.run_pairs([("10048", "9999")], transport=httpx.MockTransport(rms)) == 1
+    (line, summary) = _pair_output(capsys)
+    assert (line["record"], line["item_api"]) == ("present", "not_listed")
+    assert summary["every_pair_present_and_listed"] is False
+
+
+async def test_pairs_without_credentials_send_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    keys = SimpleNamespace(rakuten_service_secret="", rakuten_license_key="")
+    monkeypatch.setattr(probe, "get_settings", lambda: keys)
+    rms = _ByPath({})
+    assert await probe.run_pairs([("10048", "1147")], transport=httpx.MockTransport(rms)) == 2
+    assert rms.requests == []
+    assert "-WithRakuten" in capsys.readouterr().out
+
+
+def test_main_sends_pairs_to_the_pair_read_and_nothing_else(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[Any] = []
+
+    async def pair_read(pairs: list[tuple[str, str]], **_kwargs: Any) -> int:
+        calls.append(("pairs", list(pairs)))
+        return 0
+
+    async def sample_run(**kwargs: Any) -> int:
+        calls.append(("run", kwargs))
+        return 0
+
+    monkeypatch.setattr(probe, "run_pairs", pair_read)
+    monkeypatch.setattr(probe, "run", sample_run)
+    monkeypatch.setattr(probe, "configure_logging", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(probe, "_utf8_stdout", lambda: None)
+
+    argv = ["--pair", "10048:1147", "--pair", "10048:1147", "--pair", "10048c:1149", "--dry-run"]
+    assert probe.main(argv) == 0
+    assert probe.main([]) == 0
+    assert probe.main(["--samples", "50", "--scan", "100"]) == 0
+    assert calls == [
+        ("pairs", [("10048", "1147"), ("10048c", "1149")]),
+        ("run", {"samples": 5, "scan": probe.ORDER_SCAN_LIMIT}),
+        ("run", {"samples": 30, "scan": 100}),
+    ]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--pair", "10048:1147", "--samples", "3"],
+        ["--pair", "10048:1147", "--scan", "10"],
+        ["--pair", "10048"],
+        [arg for i in range(probe.MAX_PAIRS + 1) for arg in ("--pair", f"10048:{i}")],
+    ],
+)
+def test_a_bad_pair_request_stops_before_anything_is_sent(
+    argv: list[str], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def never(*_args: Any, **_kwargs: Any) -> int:
+        raise AssertionError("a usage error must not reach RMS")
+
+    monkeypatch.setattr(probe, "run_pairs", never)
+    monkeypatch.setattr(probe, "run", never)
+    assert probe.main(argv) == 2
+    assert capsys.readouterr().out == ""
