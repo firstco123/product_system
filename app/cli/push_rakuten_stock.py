@@ -52,8 +52,7 @@ from app.db import async_session_factory
 from app.logging import configure_logging, get_logger
 from app.models import MasterSku, SyncAttemptStatusEnum
 from app.notifications.slack import get_slack_notifier
-from app.services import BundlePushService
-from app.services import inventory
+from app.services import BundlePushService, inventory
 from app.services.bundle_push import PushPlan
 
 log = get_logger(__name__)
@@ -123,7 +122,7 @@ def _print_plan(plans: list[PushPlan], *, labels: dict[int, str]) -> tuple[int, 
             # The blamed code is the component for a bundle and the master
             # itself for an ordinary one, so naming it is the only way the
             # operator learns WHICH thing to count.
-            origin = f"（該当 {blamed}）" if blamed and blamed != label else ""
+            origin = f"（該当 {blamed}）" if blamed and blamed != label else ""  # noqa: RUF001 (Japanese prose; full-width parens are correct here)
             print(f"            {reason}{origin}")
             refused += 1
         for refusal in plan.screened.blocked_pages:
@@ -177,7 +176,9 @@ async def run(
         writes, blocked, refused = _print_plan(plans, labels=labels)
         print(f"\n  書き込み {writes}件 / 見送り {refused}マスタ / 中止 {blocked}ページ")
         if refused:
-            print("  見送りは実数が未確定またはマイナスのマスタです。棚卸で実数が入れば反映されます。")
+            print(
+                "  見送りは実数が未確定またはマイナスのマスタです。棚卸で実数が入れば反映されます。"
+            )
         if blocked:
             print("  中止したページは、マスタをSKU単位に分割するまで在庫を反映できません。")
 
