@@ -11,6 +11,10 @@ End-to-end behavior:
 3. Cancellation transitions emit `cancellation_returned` events for items
    that were previously consumed, using the same source identifiers — the
    UNIQUE constraint on inventory_events guarantees no double compensation.
+4. The reverse transition, a stored cancellation that the channel now reports
+   as live, keeps the stored status and moves no stock. The channel's current
+   copy of the order is still stored in `raw_payload`, so the row's updated_at
+   moves (see `_ingest_update`).
 
 The service does NOT commit; the caller controls transaction boundaries so
 ingestion of a single channel order is all-or-nothing.
@@ -26,6 +30,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters import NormalizedOrder, NormalizedOrderLine
+from app.logging import get_logger
 from app.models import (
     MappingAlert,
     MappingAlertStatusEnum,
@@ -35,6 +40,8 @@ from app.models import (
 )
 from app.services.inventory import EventSource, InventoryService
 from app.services.mapping import resolve_master_sku_id, same_marketplace
+
+log = get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,8 +59,14 @@ class IngestResult:
     #: needs an operator. Collapsing them is how the Phase 1-B ingest logs made a
     #: healthy run look like a backlog.
     unmanaged_skipped: int = 0
+    #: True when the channel now reports a live status for an order stored as
+    #: cancelled or returned, and the stored status was kept. No stock moved;
+    #: the refreshed raw_payload was stored. See `_ingest_update`.
+    cancellation_kept: bool = False
 
 
+#: "returned" is a cancellation here too, and that is load-bearing: Rakuten's 900
+#: (キャンセル確定) normalizes to it. The two behave identically for stock.
 _CANCEL_STATUSES = {"cancelled", "returned"}
 
 
@@ -151,6 +164,56 @@ class OrderIngestService:
         if payload.raw_payload is not None:
             order.raw_payload = payload.raw_payload
 
+        if prev_cancelled and not now_cancelled:
+            # A stored cancellation is never undone by ingest, and no stock
+            # moves for it. The status is kept; the channel's current copy of
+            # the order, assigned to raw_payload just above, is still stored,
+            # so updated_at moves and the row is exported again.
+            #
+            # Two things reach here. Rakuten: until s8 the adapter read 600/700,
+            # which come after shipping, as cancelled (D-17), and 124 orders are
+            # stored that way (11/28 export): 103 stored cancelled on arrival
+            # (14 by the 5/27 first load, 89 by the 9/22 backfill), and 21
+            # stored live on 8/25 and re-statused cancelled when the 9/22
+            # backfill re-read them at 600. And Shopify: cancelledAt is final,
+            # but a stale orders/updated webhook processed after orders/cancelled
+            # carries the order as it was before the cancel.
+            #
+            # The 124 are re-statused by a separate guarded one-off. Because a
+            # re-read refreshes the stored copy, it has to select them by status
+            # 'cancelled' AND a raw orderProgress of 500, 600 or 700, and leave
+            # alone a copy that has since moved to 800 or 900, which RMS really
+            # cancelled. Selecting on 600 alone would miss every one a backfill
+            # has re-read in the meantime.
+            #
+            # Flipping the status here instead would re-status them piecemeal,
+            # on whichever ones a backfill happened to re-read, and move their
+            # sales back into the rollups unannounced. It could not fix their
+            # stock either: 120 of them were never consumed, and the 4 that
+            # were consumed were credited back, which no status change undoes.
+            # The same holds for a cancellation RMS took back, if that can
+            # happen: its credit stays either way, and the warning below is
+            # what makes it findable.
+            #
+            # No stock moves on a later real cancellation of one of these:
+            # `return_order_line` credits a line only if its consumption is on
+            # record, and only once (uq_inventory_event_source).
+            log.warning(
+                "ingest.cancellation_kept",
+                channel=order.channel,
+                channel_order_id=order.channel_order_id,
+                stored_status=order.status,
+                channel_status=payload.status,
+            )
+            return IngestResult(
+                order=order,
+                created=False,
+                pending_mapping_count=0,
+                consumed_count=0,
+                cancelled_count=0,
+                cancellation_kept=True,
+            )
+
         if now_cancelled and not prev_cancelled:
             # Stamp the compensation at CANCELLATION time, not the original order
             # time. Backdating writes an event at T-60 for a 60-day-old order,
@@ -159,6 +222,15 @@ class OrderIngestService:
             # rebuild window can see it.
             cancelled, unmanaged = await self._compensate_lines(order, datetime.now(UTC))
 
+        # Any other stored status takes the channel's, pending_mapping included:
+        # a pending_mapping order re-read at a live code leaves pending_mapping,
+        # so resolving its SKU's alert later replays nothing for it (the replay
+        # selects pending_mapping orders) and only the line-scan CLIs, such as
+        # reresolve_order_items, still see its unmapped lines. For an old order
+        # that also keeps a replay from deducting stock a later count already
+        # reflects. On the 11/28 export, 66 Rakuten orders at 500 are stored
+        # pending_mapping and 25 confirmed; a re-read at 500-700 makes all 91
+        # delivered.
         order.status = payload.status
 
         return IngestResult(

@@ -69,17 +69,32 @@ class RakutenTransientError(RuntimeError):
     """A failure worth retrying: a 5xx, or Rakuten asking us to slow down."""
 
 
-# Rakuten status code -> normalized status (subset; expanded as needed).
+#: orderProgress, as the 楽天ペイ受注API defines it, -> normalized status.
+#:
+#: Before s8, 600 and 700 mapped to "cancelled", and the comments here
+#: named the codes from 400 up wrongly (D-17). 600 支払手続き中 and 700 支払手続き済
+#: come AFTER shipping, so an order reaching them was sold, not cancelled. 124
+#: stored orders read 600 on the 11/27 export, every one recorded as cancelled;
+#: they are re-statused by a separate one-off, not by ingest (see
+#: `OrderIngestService._ingest_update`, which keeps a stored cancellation).
+#:
+#: Only 800 and 900 are cancellations. 900 stays "returned", which every stock
+#: and sales path treats exactly like "cancelled": `_CANCEL_STATUSES` in ingest
+#: and mapping, and `CANCELLED_STATUSES` in both analytics modules, hold both.
+#: Mapping it to "cancelled" instead would only re-label the 33 stored 900 orders.
+#:
+#: 400 says nothing about whether the parcel left, so it gets the same
+#: "confirmed" an unknown code gets. No stored order is at 400 (11/27 export).
 _STATUS_MAP: dict[int, NormalizedStatus] = {
     100: "pending",  # 注文確認待ち
     200: "confirmed",  # 楽天処理中
     300: "confirmed",  # 発送待ち
-    400: "shipped",  # 変更確定待ち / 発送済
-    500: "delivered",  # 発送完了
-    600: "cancelled",  # payment in progress / later treated as cancellation
-    700: "cancelled",  # キャンセル確定待ち
-    800: "cancelled",  # キャンセル確定
-    900: "returned",
+    400: "confirmed",  # 変更確定待ち
+    500: "delivered",  # 発送済
+    600: "delivered",  # 支払手続き中 (after shipping, like 500)
+    700: "delivered",  # 支払手続き済 (after shipping, like 500)
+    800: "cancelled",  # キャンセル確定待ち
+    900: "returned",  # キャンセル確定
 }
 
 

@@ -18,10 +18,38 @@ limit, says the chunk may be incomplete and tells the operator to narrow it.
 Rakuten also caps how wide a `searchOrder` span may be; chunking stays under
 that without having to know the exact limit.
 
-SAFE TO RE-RUN. `OrderIngestService.ingest` looks the order up by
+RE-RUNNING A CHUNK. `OrderIngestService.ingest` looks the order up by
 (channel, channel_order_id) and routes an existing one to the update path, and
-inventory events carry `uq_inventory_event_source`. Re-running a chunk cannot
-double-count stock.
+inventory events carry `uq_inventory_event_source`, so re-running a chunk cannot
+make the ingest count an order twice. It knows nothing of corrections made by
+hand, which is what the rule below is about.
+
+WHAT s8 CHANGED (D-17), AND WHAT IT DID NOT. Before s8 the adapter read
+orderProgress 600 and 700, which come after shipping, as cancellations: an order
+first read at either was stored cancelled on arrival, deducting nothing, and a
+consumed one re-read at either was credited back. 110 of the 124 orders stored
+cancelled at 600 came from the 9/22 backfill this way (89 new, 21 re-statused),
+and 14 from the 5/27 first load. From s8 those codes read as sold, and an order
+already stored cancelled keeps that status, with no stock moved (its stored RMS
+copy is still refreshed), until its separate one-off.
+
+That does not make a backfill safe over any window. Run one over an outage
+gap's own days only, and never over:
+
+* days whose Rakuten cancellations or ship dates were corrected by hand (the
+  11/23 count's second pass, the week-5 correction). A stored order re-read at
+  800 or 900 is credited at the time of the backfill under its own source key,
+  beside the hand credit, which has another: the unit comes back twice;
+* days before the latest applied count. An order never stored, now at 500-700,
+  is consumed at its order time, on top of a count that already reflects it.
+  Before s8 that took an order at 500 or below; now it takes nearly every old
+  one, because most sit at 600 or 700;
+* orders still waiting on their mappings. A pending_mapping order re-read at a
+  live code leaves pending_mapping, and resolving its alert later replays
+  nothing for it; only reresolve_order_items still sees its lines.
+
+--dry-run prints the search counts only, not what the ingest would do to each
+order, so it shows none of the above in advance.
 
     powershell -File scripts/run_cli.ps1 -Cli backfill_rakuten_orders -WithRakuten ^
         -Args "--since 2026-08-25 --until 2026-09-22 --dry-run"

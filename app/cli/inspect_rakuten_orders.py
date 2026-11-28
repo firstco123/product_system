@@ -5,10 +5,14 @@ WHY IT EXISTS
 Our copy of a Rakuten order is the payload `poll_channels` stored a few minutes
 after the order was placed, and nothing refreshes it. Whether the order later
 shipped, and on which day, or was cancelled, never reaches the database. Nor is
-re-ingesting a safe way to refresh it: the adapter reads orderProgress 600 and
-700 as cancellations, so the ingest would write returns that never happened
-(D-17). The second pass of the 11/23 count correction needs RMS's own answer
-for each order line, and this asks getOrder for it.
+re-ingesting a safe way to refresh it. Until s8 the adapter read orderProgress
+600 and 700 as cancellations, so the ingest would have written returns that
+never happened (D-17); from s8 it reads them as sold, but a re-read still
+credits again a cancellation already corrected by hand, and consumes an order a
+later count already reflects (backfill_rakuten_orders says when it is safe).
+Ingest records no ship date either. The second pass of the 11/23 count
+correction needs RMS's own answer for each order line, and this asks getOrder
+for it.
 
 WHAT IT SENDS
 
@@ -53,8 +57,8 @@ not the day the parcel left.
 
 orderProgress, as the 楽天ペイ受注API spec defines it (the spec reading). Each
 line carries the raw code, with this label beside it as
-`progress_label_spec_reading`. The comments beside `_STATUS_MAP` in
-app/adapters/rakuten.py are wrong from 400 up, and nothing here uses them.
+`progress_label_spec_reading`. Nothing here uses `_STATUS_MAP` in
+app/adapters/rakuten.py, whose comments were wrong from 400 up until s8.
 
     100 注文確認待ち      200 楽天処理中        300 発送待ち
     400 変更確定待ち      500 発送済            600 支払手続き中
@@ -151,9 +155,10 @@ CLASSES = (BEFORE, ON_COUNT_DAY, AFTER, CANCELLED, OPEN, UNDECIDED, NOT_RETURNED
 #: The summary's name for orders given with --order, or listed above any group.
 NO_GROUP = "(no group)"
 
-#: orderProgress as the 楽天ペイ受注API spec defines it. Not `_STATUS_MAP`, whose
-#: comments are wrong from 400 up: 600 and 700 come after shipping, and only 800
-#: and 900 are cancellations (docs/42 §9 D16).
+#: orderProgress as the 楽天ペイ受注API spec defines it: 600 and 700 come after
+#: shipping, and only 800 and 900 are cancellations (docs/42 §9 D16). Kept apart
+#: from `_STATUS_MAP`, which normalizes these codes for ingest rather than
+#: labelling them.
 PROGRESS_LABELS: dict[int, str] = {
     100: "注文確認待ち",
     200: "楽天処理中",
