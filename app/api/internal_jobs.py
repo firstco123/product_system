@@ -19,6 +19,7 @@ from app.cli import (
     export_to_bq,
     poll_channels,
     push_bundle_availability,
+    push_rakuten_stock,
     rebuild_daily_metrics,
 )
 from app.logging import get_logger
@@ -276,6 +277,58 @@ async def trigger_bundle_push() -> dict[str, str]:
     )
     log.info("internal.bundle_push.done", exit_code=0)
     return result
+
+
+@router.post("/rakuten-push")
+async def trigger_rakuten_push() -> dict[str, str]:
+    """Scheduled batched Rakuten stock push (RK-SCHED, D19): `--batch --all`.
+
+    The same run as `push_rakuten_stock --batch --all`: every live, stock-managed
+    master mapped on Rakuten, holds excluded, screened and gated exactly like the
+    manual push, written through bulk-upsert 400 pairs to a request, with RMS
+    read before the write (a pair RMS has no record for is skipped) and after it
+    (each sync_attempt's status comes from that read, not from the 204). It logs
+    `rakuten_push.done` with the counts.
+
+    Its scheduler job is created PAUSED (infra/terraform/scheduler.tf). Switching
+    it on changes the live storefront every hour, so it waits for the client's
+    approval of letter 2, and until then nothing calls this but a person.
+
+    Answers inside Cloud Scheduler's default 180-second deadline. About 1,200
+    pairs are seven requests and a 10-second wait before the read-back, well
+    under a minute; and however RMS behaves, no request is waited on past its
+    deadline: the reads before the write and the writes are cut off at 120
+    seconds, the read-back at 150 (`SEND_BUDGET_SECONDS`,
+    `FINISH_BUDGET_SECONDS`), leaving about 30 seconds for the database and
+    Slack. Overlap is refused by an advisory lock, and a run that finds the lock
+    taken returns 200 "skipped" having done nothing, as the rollup does. A failed
+    or unconfirmed write, RMS unreadable, a request rejected or cut off, an
+    earlier run found interrupted, or RMS holding no record for too many pairs
+    (or for every pair) is a 500 and a Slack alert, like every other job here.
+    """
+    outcomes: list[push_rakuten_stock.BatchOutcome] = []
+
+    async def work() -> int:
+        outcome = await push_rakuten_stock.run_batch(
+            sku_codes=[],
+            push_all=True,
+            limit=None,
+            dry_run=False,
+            triggered_by="cloud_scheduler",
+            echo=None,
+            send_budget=push_rakuten_stock.SEND_BUDGET_SECONDS,
+            finish_budget=push_rakuten_stock.FINISH_BUDGET_SECONDS,
+        )
+        outcomes.append(outcome)
+        return outcome.exit_code
+
+    result = await _run_job("rakuten-push", work())
+    outcome = outcomes[0]
+    if outcome.skipped_locked:
+        log.info("internal.rakuten_push.skipped")
+        return {"status": "skipped", "reason": "another Rakuten push is running"}
+    log.info("internal.rakuten_push.done", exit_code=0, **outcome.fields())
+    return {**result, **outcome.as_strings()}
 
 
 @router.post("/tasks/run")

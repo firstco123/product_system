@@ -75,12 +75,20 @@ resource "google_cloud_scheduler_job" "shopify_poll" {
 # "skipped" every morning for seven weeks while the daily check never ran once.
 # CROSS MALL shuts down in October 2026; the audit needs no CSV and no URI, it
 # reads the shop the service is already authenticated against.
+#
+# PAUSED, and it stays paused (D14). It was paused live, outside Terraform:
+# each morning's run proposed reverting every stocktake to Shopify's stale
+# figures, because nothing of ours writes ordinary masters' Shopify pages and
+# CROSS MALL still does. Without this attribute an apply that touched the job
+# could resume it. Resume only once our figures reach those pages, or the audit
+# only reports.
 resource "google_cloud_scheduler_job" "shopify_audit_daily" {
   name        = "product-system-shopify-audit-daily"
   description = "Daily Shopify stock audit (creates a pending-approval run)."
   schedule    = "0 21 * * *" # UTC; equivalent to 06:00 JST.
   time_zone   = "Etc/UTC"
   region      = var.region
+  paused      = true
 
   http_target {
     http_method = "POST"
@@ -106,6 +114,48 @@ resource "google_cloud_scheduler_job" "bundle_push_hourly" {
   http_target {
     http_method = "POST"
     uri         = "${google_cloud_run_v2_service.app.uri}/internal/jobs/bundle-push"
+    oidc_token {
+      service_account_email = google_service_account.app.email
+    }
+  }
+
+  depends_on = [google_project_service.required]
+}
+
+# Batched Rakuten stock push (RK-SCHED, D19) — hourly at :30, 10:30-19:30 JST.
+#
+# CREATED PAUSED. Switching it on rewrites the live Rakuten storefront every
+# hour, so it waits for the client to approve the change list in letter 2. The
+# switch-on is its own change: `paused = false` here, applied with -target
+# (README.md). A bare `gcloud scheduler jobs resume` would leave this saying
+# paused, and the next apply touching the job would pause it again.
+#
+# :30 keeps it clear of the :00 Shopify set push and the :20 rollup. The
+# 10:30-19:30 window sits inside the 9:00-20:00 range the client asked for on
+# 11/25, which was for the stocktake push to Shopify, not for Rakuten. Which
+# hours Rakuten is written is asked in letter 2 (D28); change the cron here if
+# the client chooses others.
+#
+# The default 180-second attempt deadline, written out because the endpoint is
+# built around it: about 1,200 pairs are seven requests plus a 10-second wait
+# before the read-back, and every RMS request is cut off at the endpoint's own
+# deadlines (writes at 120 seconds, the read-back at 150), so it answers in time
+# however RMS behaves. No retry_config, so no retries: a failed run alerts, and
+# the next hour is the retry. An immediate one would write again on top of a
+# write whose read-back had just disagreed, and an advisory lock already refuses
+# overlap.
+resource "google_cloud_scheduler_job" "rakuten_push_hourly" {
+  name             = "product-system-rakuten-push-hourly"
+  description      = "Hourly batched Rakuten stock push (created paused; switch-on is a separate step)."
+  schedule         = "30 1-10 * * *" # UTC; equivalent to 10:30-19:30 JST.
+  time_zone        = "Etc/UTC"
+  region           = var.region
+  paused           = true
+  attempt_deadline = "180s"
+
+  http_target {
+    http_method = "POST"
+    uri         = "${google_cloud_run_v2_service.app.uri}/internal/jobs/rakuten-push"
     oidc_token {
       service_account_email = google_service_account.app.email
     }
