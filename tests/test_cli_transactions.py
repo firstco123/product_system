@@ -141,6 +141,9 @@ PLAN_THEN_APPLY = (
     "app/cli/link_shared_stock.py",
     "app/cli/audit_shopify_stock.py",
     "app/cli/create_gift_sets.py",
+    # Its lock, breakdown and writes are one transaction only because the
+    # commit closes the transaction the reads opened.
+    "app/cli/split_shared_stock.py",
 )
 
 

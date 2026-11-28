@@ -46,7 +46,7 @@ from app.models import (
     ReconcileRunTypeEnum,
 )
 from app.services.reconcile import DiffInput, ReconcileService
-from app.services.sku_scope import analysable_conditions
+from app.services.sku_scope import SCHEDULED_PUSH_ORDINARY_SKUS, analysable_conditions
 from app.services.timeframe import to_jst_date
 
 log = get_logger(__name__)
@@ -144,6 +144,8 @@ async def collect_diffs(
         "excluded_bundles": 0,
         "excluded_unmanaged": 0,
         "excluded_archived": 0,
+        # Ordinary masters the hourly push writes (`SCHEDULED_PUSH_ORDINARY_SKUS`).
+        "excluded_pushed": 0,
         "matched_masters": 0,
         "actual_diffs": 0,
     }
@@ -170,12 +172,24 @@ async def collect_diffs(
 
     if target_by_master:
         in_scope = await session.execute(
-            select(MasterSku.id).where(
+            select(MasterSku.id, MasterSku.sku_code).where(
                 MasterSku.id.in_(list(target_by_master)),
                 *analysable_conditions(include_archived=False),
             )
         )
-        keep = {mid for (mid,) in in_scope.all()}
+        keep: set[int] = set()
+        for mid, sku_code in in_scope.all():
+            if sku_code in SCHEDULED_PUSH_ORDINARY_SKUS:
+                # Our figure is the one the hourly push writes to this page, and
+                # CROSS MALL never writes it. A difference here is a sale Shopify
+                # has not caught up with, and approving it would overwrite the
+                # count with Shopify's figure: the revert the N108 quote promises
+                # never happens. Counted only once a master is ordinary, so
+                # before the split it still reads as one of excluded_bundles.
+                target_by_master.pop(mid, None)
+                summary["excluded_pushed"] += 1
+                continue
+            keep.add(mid)
         excluded = [mid for mid in target_by_master if mid not in keep]
         if excluded:
             reasons = await session.execute(

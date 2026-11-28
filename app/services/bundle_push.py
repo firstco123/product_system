@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import ChannelAdapter
@@ -25,7 +25,7 @@ from app.services.inventory import InventoryService, PushQuantity
 from app.services.inventory_push import InventoryPushService, PushRequest
 from app.services.mapping import channel_targets
 from app.services.push_safety import Screened, screen_targets
-from app.services.sku_scope import auto_push_conditions
+from app.services.sku_scope import SCHEDULED_PUSH_ORDINARY_SKUS, auto_push_conditions
 
 log = get_logger(__name__)
 
@@ -72,7 +72,8 @@ class BundlePushService:
         self._notifier = notifier
 
     async def all_bundle_ids(self) -> list[int]:
-        """Every LIVE is_bundle master (set parents + shared-stock brackets).
+        """Every LIVE is_bundle master (set parents + shared-stock brackets), plus
+        the ordinary masters named in `sku_scope.SCHEDULED_PUSH_ORDINARY_SKUS`.
 
         Archived and 在庫管理対象外 parents are skipped: pushing availability for
         a retired set overwrites whatever the channel currently holds for a
@@ -80,6 +81,15 @@ class BundlePushService:
         call in a job that is already rate-limited. This is the one place that
         SELECTS `is_bundle` rather than excluding it, so the scope predicate is
         spelled out here instead of coming from `sku_scope`.
+
+        The named ordinary masters are the N108 45cm chains, split off their pool
+        on 2026-11-30: CROSS MALL never writes their Shopify pages, so this job
+        must. They are named, never inferred, so no other ordinary master can
+        join the population. Every other filter applies to them unchanged: an
+        archived, 在庫管理対象外 or held one is skipped like any parent. Until the
+        split both are still is_bundle, so naming them changes nothing.
+        `get_bundle_available` already returns a component-less master's own
+        snapshot, so what they push is their own counted figure.
 
         Masters on a manual hold are skipped too, via `auto_push_conditions`.
         That predicate comes from `sku_scope` rather than being spelled out
@@ -89,7 +99,10 @@ class BundlePushService:
         """
         result = await self._session.execute(
             select(MasterSku.id).where(
-                MasterSku.is_bundle.is_(True),
+                or_(
+                    MasterSku.is_bundle.is_(True),
+                    MasterSku.sku_code.in_(sorted(SCHEDULED_PUSH_ORDINARY_SKUS)),
+                ),
                 MasterSku.is_stock_managed.is_(True),
                 MasterSku.archived_at.is_(None),
                 *auto_push_conditions(),

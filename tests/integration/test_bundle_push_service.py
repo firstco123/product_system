@@ -7,12 +7,14 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
+from sqlalchemy import select
 
 from app.models import BundleComponent, ChannelSkuMapping, MasterSku
 from app.notifications.slack import SlackNotifier
 from app.services import BundlePushService, EventSource, InventoryService
 from app.services.inventory import NEGATIVE_QUANTITY, UNKNOWN_QUANTITY
 from app.services.mapping import channel_targets
+from app.services.sku_scope import SCHEDULED_PUSH_ORDINARY_SKUS
 
 pytestmark = pytest.mark.integration
 
@@ -550,3 +552,152 @@ async def test_a_paused_master_named_explicitly_is_still_pushed(db_session) -> N
 
     assert fake.calls == [("01gift", 9)]
     assert len(attempts) == 1
+
+
+# --- 分割後も定時書き込みに残す通常マスタ (SCHEDULED_PUSH_ORDINARY_SKUS) ---------
+#
+# N108's 45cm chains stop being shares of the 53cm pool on 2026-11-30 and become
+# ordinary masters. CROSS MALL never writes their Shopify pages, so the hourly
+# job keeps them by name. These pin that the names add exactly those two, that
+# every other filter still applies to them, and that until the split nothing
+# about the population changes at all.
+
+
+async def _ordinary(session, code, *, stock=5, shopify_sku=None):
+    master = MasterSku(sku_code=code, name=code)
+    session.add(master)
+    await session.flush()
+    if stock:
+        await InventoryService(session).manual_adjust(
+            master_sku_id=master.id, quantity_delta=stock, reason="seed", operator="t"
+        )
+    if shopify_sku:
+        session.add(
+            ChannelSkuMapping(
+                master_sku_id=master.id, channel="shopify", channel_sku=shopify_sku, is_active=True
+            )
+        )
+    await session.flush()
+    return master
+
+
+async def _population_before_the_allowlist(session) -> set[int]:
+    """`all_bundle_ids` as it was written before the allowlist, verbatim."""
+    rows = await session.execute(
+        select(MasterSku.id).where(
+            MasterSku.is_bundle.is_(True),
+            MasterSku.is_stock_managed.is_(True),
+            MasterSku.archived_at.is_(None),
+            MasterSku.stock_push_paused_at.is_(None),
+        )
+    )
+    return set(rows.scalars().all())
+
+
+def test_the_allowlist_names_the_two_n108_45cm_masters_and_nothing_else() -> None:
+    """Widening it widens an unattended write to the shop. A third name belongs
+    in a reviewed change, never in a data fix."""
+    assert frozenset({"N108gold45", "N108silver45"}) == SCHEDULED_PUSH_ORDINARY_SKUS
+
+
+async def test_all_bundle_ids_keeps_a_listed_master_once_it_is_ordinary(db_session) -> None:
+    gold45 = await _ordinary(db_session, "N108gold45", shopify_sku="N108gold45")
+    silver45 = await _ordinary(db_session, "N108silver45", shopify_sku="N108silver45")
+
+    ids = await BundlePushService(db_session).all_bundle_ids()
+
+    assert gold45.id in ids
+    assert silver45.id in ids
+
+
+@pytest.mark.parametrize("state", ["paused", "archived", "unmanaged"])
+async def test_a_listed_master_still_drops_out_when_held_archived_or_unmanaged(
+    db_session, state
+) -> None:
+    """The names let a master in past is_bundle only. A later hold on 45cm, the
+    lever the gift sets use, must still keep the hourly job off its page."""
+    master = await _ordinary(db_session, "N108gold45", shopify_sku="N108gold45")
+    svc = BundlePushService(db_session)
+    assert master.id in await svc.all_bundle_ids()
+
+    if state == "paused":
+        await _pause(db_session, master)
+    elif state == "archived":
+        master.archived_at = datetime(2026, 12, 1, tzinfo=UTC)
+    else:
+        master.is_stock_managed = False
+        master.non_inventory_kind = "other"
+    await db_session.flush()
+
+    assert master.id not in await svc.all_bundle_ids()
+
+
+async def test_an_unlisted_ordinary_master_is_never_added(db_session) -> None:
+    """Including the shapes a rule would have swept in: the 53cm pool, the 42cm
+    once ordinary, and a Shopify-only master CROSS MALL does not write."""
+    pool = await _ordinary(db_session, "N108gold", shopify_sku="N108gold")
+    gold42 = await _ordinary(db_session, "N108gold42", shopify_sku="N108gold42")
+    shopify_only = await _ordinary(db_session, "B09gold", shopify_sku="B09gold")
+
+    ids = await BundlePushService(db_session).all_bundle_ids()
+
+    assert {pool.id, gold42.id, shopify_only.id}.isdisjoint(ids)
+
+
+async def test_until_the_split_the_population_is_exactly_what_it_was(db_session) -> None:
+    """The Monday deploy must change nothing by itself. Before the split both
+    listed masters are is_bundle shares, so the named clause adds no row the
+    old predicate did not already select, held and archived parents included."""
+    pool, _ = await _bundle(db_session, "N108goldpool", [], shopify_sku=None)
+    pool.is_bundle = False
+    for code in ("N108gold45", "N108gold42", "N108silver45"):
+        share, _ = await _bundle(db_session, code, [], shopify_sku=code)
+        db_session.add(
+            BundleComponent(
+                bundle_master_sku_id=share.id, component_master_sku_id=pool.id, quantity_per=1
+            )
+        )
+    held, _ = await _bundle(db_session, "01gift-held", [("B66silverS", 9)], shopify_sku="01gift")
+    await _pause(db_session, held)
+    retired, _ = await _bundle(db_session, "02gift-old", [("B67silverS", 9)])
+    retired.archived_at = datetime(2026, 1, 1, tzinfo=UTC)
+    await _bundle(db_session, "N21gold", [("N23gold", 27)], shopify_sku="N21gold")
+    await _ordinary(db_session, "B09gold", shopify_sku="B09gold")
+    await db_session.flush()
+
+    ids = await BundlePushService(db_session).all_bundle_ids()
+
+    assert sorted(ids) == sorted(await _population_before_the_allowlist(db_session))
+    assert held.id not in ids
+    assert retired.id not in ids
+
+
+async def test_a_listed_ordinary_master_pushes_its_own_snapshot(db_session) -> None:
+    master = await _ordinary(db_session, "N108silver45", stock=477, shopify_sku="N108silver45")
+    svc = BundlePushService(db_session)
+
+    (plan,) = await svc.resolve_push_plan(channel="shopify", master_ids=[master.id])
+    fake = _FakeAdapter()
+    attempts = await svc.push_bundles(fake, [master.id], triggered_by="test")
+
+    # The dry run and the write read the same plan: trusted, its own figure.
+    assert plan.quantity.trusted
+    assert plan.available == 477
+    assert fake.calls == [("N108silver45", 477)]
+    assert [a.status for a in attempts] == ["succeeded"]
+
+
+async def test_a_listed_master_nobody_has_counted_is_still_refused(db_session) -> None:
+    """The allowlist decides who is in the job, not what it may publish: an
+    ordinary master with no snapshot still reads as unknown, never as 0."""
+    master = await _ordinary(db_session, "N108gold45", stock=0, shopify_sku="N108gold45")
+    svc = BundlePushService(db_session)
+    assert master.id in await svc.all_bundle_ids()
+
+    fake = _FakeAdapter()
+    attempts = await svc.push_bundles(fake, [master.id], triggered_by="test")
+
+    assert attempts == []
+    assert fake.calls == []
+    quantity = await InventoryService(db_session).get_pushable_quantity(master.id)
+    assert (quantity.trusted, quantity.reason) == (False, UNKNOWN_QUANTITY)

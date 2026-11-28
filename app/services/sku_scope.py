@@ -50,6 +50,7 @@ from sqlalchemy.orm import aliased
 from app.models import BundleComponent, ChannelSkuMapping, InventorySnapshot, MasterSku
 
 __all__ = [
+    "SCHEDULED_PUSH_ORDINARY_SKUS",
     "ArchiveBlockers",
     "analysable_conditions",
     "archive_blockers",
@@ -110,6 +111,24 @@ def operational_conditions(
     if not include_unmanaged:
         conditions.append(MasterSku.is_stock_managed.is_(True))
     return conditions
+
+
+SCHEDULED_PUSH_ORDINARY_SKUS: frozenset[str] = frozenset({"N108gold45", "N108silver45"})
+"""Ordinary masters the hourly Shopify set push writes anyway, named one by one.
+
+The push otherwise selects `is_bundle` parents only and leaves the Shopify stock
+of ordinary masters to CROSS MALL. These two are the exception. When the N108
+45cm chains were split off their 53cm pool (2026-11-30) they became ordinary
+stock-holding masters, but CROSS MALL never writes their pages, and the 11/27
+quote promises that 45cm stock reaches Shopify and that the morning Shopify
+audit never reverts it. So the push keeps them, and `audit_shopify_stock`
+leaves them out.
+
+A code constant rather than a column: master_skus is exported to BigQuery with a
+pinned schema, so a new column would need a migration and a schema change. And
+names rather than a rule: "Shopify-mapped with no CROSS MALL mapping" would also
+take in 51 unrelated masters (measured 2026-11-27), 4 never counted and 5 negative.
+"""
 
 
 def auto_push_conditions() -> list[ColumnElement[bool]]:

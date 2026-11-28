@@ -23,6 +23,7 @@ from app.logging import configure_logging, get_logger
 from app.models import SyncAttemptStatusEnum
 from app.notifications.slack import get_slack_notifier
 from app.services import BundlePushService
+from app.services.sku_scope import SCHEDULED_PUSH_ORDINARY_SKUS
 
 log = get_logger(__name__)
 
@@ -44,6 +45,10 @@ async def run(*, dry_run: bool, triggered_by: str) -> int:
         pushed=n_pushed,
         failed=n_failed,
         dry_run=dry_run,
+        # Logged only by an image that carries the allowlist. Until a listed
+        # master is made ordinary the counts are the same with or without it, so
+        # this is how a push after a deploy shows that the serving revision has it.
+        named_ordinary=sorted(SCHEDULED_PUSH_ORDINARY_SKUS),
     )
     return 1 if n_failed else 0
 
