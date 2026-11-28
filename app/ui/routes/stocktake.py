@@ -68,7 +68,16 @@ _FLASH = {
         "error",
         "未承認の差分が残っています。すべて承認または見送りにしてから確定してください",
     ),
-    "cancelfailed": ("error", "承認済みの差分があるため取り消せません"),
+    "cancelfailed": (
+        "error",
+        "取り消せませんでした。承認済みの差分があるか、この棚卸は確定または取り消し済みです",
+    ),
+    "notpending": (
+        "error",
+        "この棚卸は承認待ちではないため、差分の承認・見送りはできません",
+    ),
+    "difffailed": ("error", "選択した差分を処理できませんでした。状態を確認してください"),
+    "finalizecancelled": ("error", "この棚卸は取り消し済みのため、確定できません"),
 }
 
 
@@ -365,10 +374,20 @@ async def approve_selected(
         return RedirectResponse(url="/admin/stocktake?flash=notfound", status_code=303)
     if not diff_ids:
         return RedirectResponse(url=f"/admin/stocktake/{run_id}", status_code=303)
+    if run.status != ReconcileRunStatusEnum.PENDING_APPROVAL.value:
+        # A cancelled run's differences all stay 未承認, so the page used to
+        # offer 選択を承認 on them and this applied them (D-11). The service
+        # refuses too, under the run's lock; this says so without a 500.
+        return RedirectResponse(url=f"/admin/stocktake/{run_id}?flash=notpending", status_code=303)
 
     service = ReconcileService(session)
-    for diff_id in diff_ids:
-        await service.approve_diff(run_id=run_id, diff_id=diff_id, approved_by=operator)
+    try:
+        for diff_id in diff_ids:
+            await service.approve_diff(run_id=run_id, diff_id=diff_id, approved_by=operator)
+    except (RuntimeError, ValueError):
+        # All or nothing: one refused id leaves none of the selection applied.
+        await session.rollback()
+        return RedirectResponse(url=f"/admin/stocktake/{run_id}?flash=difffailed", status_code=303)
     await session.commit()
     return RedirectResponse(url=f"/admin/stocktake/{run_id}?flash=approved", status_code=303)
 
@@ -385,10 +404,16 @@ async def skip_selected(
         return RedirectResponse(url="/admin/stocktake?flash=notfound", status_code=303)
     if not diff_ids:
         return RedirectResponse(url=f"/admin/stocktake/{run_id}", status_code=303)
+    if run.status != ReconcileRunStatusEnum.PENDING_APPROVAL.value:
+        return RedirectResponse(url=f"/admin/stocktake/{run_id}?flash=notpending", status_code=303)
 
     service = ReconcileService(session)
-    for diff_id in diff_ids:
-        await service.skip_diff(diff_id=diff_id, approved_by=operator)
+    try:
+        for diff_id in diff_ids:
+            await service.skip_diff(run_id=run_id, diff_id=diff_id, approved_by=operator)
+    except (RuntimeError, ValueError):
+        await session.rollback()
+        return RedirectResponse(url=f"/admin/stocktake/{run_id}?flash=difffailed", status_code=303)
     await session.commit()
     return RedirectResponse(url=f"/admin/stocktake/{run_id}?flash=approved", status_code=303)
 
@@ -406,6 +431,12 @@ async def finalize(
     # same guard the reconcile screen has had since W6. Without it the operator
     # gets an HTTP 500 — on the one screen the client drives by hand, during the
     # count the whole Rakuten SKU migration was built for.
+    if run.status == ReconcileRunStatusEnum.CANCELLED.value:
+        # From a stale tab. 「未承認の差分が残っています」 would send the operator
+        # off to approve diffs of a run nobody can finalize any more.
+        return RedirectResponse(
+            url=f"/admin/stocktake/{run_id}?flash=finalizecancelled", status_code=303
+        )
     try:
         await ReconcileService(session).finalize_run(run_id=run_id, approved_by=operator)
     except (RuntimeError, ValueError):
