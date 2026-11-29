@@ -13,8 +13,22 @@ It scans lines, not orders. An order's status is a summary; `master_sku_id IS
 NULL` is the fact, and lines stranded by the old alert-resolution behaviour sit
 on orders already marked 確定 where a status-based scan cannot see them.
 
-Idempotent — the UNIQUE on (event_type, source_channel, source_order_id,
-source_line_id) blocks duplicate consumption, so re-running is safe.
+Rakuten lines are looked up with the SKU管理番号 read from the stored order, as
+ingest has done since 79ef062, so a line consumes the master of the colour and
+size that sold. Without the key only page-level rows can match, which is why
+`reresolve_order_items` filled 0 lines on 2026-11-03.
+
+With the key, this command also resolves the Rakuten lines left unresolved
+before 79ef062 took effect, which no page-level row matched. They are
+historical backlog, for `reresolve_order_items` to fill: this command has no
+date filter, and a run without --dry-run would consume their months-old sales
+from shelves the stocktake has already counted.
+
+Idempotent — only lines whose master_sku_id is still NULL are scanned, and a
+run commits once, at the end (a dry run rolls back), so a re-run never sees a
+line an earlier run filled. The UNIQUE on (event_type, source_channel,
+source_order_id, source_line_id, master_sku_id) also makes a second event for
+the same line and master a no-op.
 
     powershell -File scripts/run_cli.ps1 -Cli reprocess_pending_orders ^
         -Args "--dry-run --channel rakuten"
@@ -67,6 +81,9 @@ async def run(
         unmanaged_skipped=outcome.unmanaged_skipped,
         orders_settled=outcome.orders_settled,
         unresolved_skus=len(outcome.unresolved),
+        keyed_lines=outcome.keyed_lines,
+        unkeyed_lines=outcome.unkeyed_lines,
+        page_level_fallback_lines=outcome.page_level_fallback_lines,
         dry_run=dry_run,
     )
     return 0

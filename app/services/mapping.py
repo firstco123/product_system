@@ -25,8 +25,10 @@ from sqlalchemy import ColumnElement, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
+from app.adapters.rakuten import _variant_key
 from app.logging import get_logger
 from app.models import (
+    ChannelEnum,
     ChannelSkuMapping,
     MappingAlert,
     MappingAlertStatusEnum,
@@ -429,6 +431,110 @@ class ReResolution:
     #: real revenue that needs a different fix.
     blank_key_lines: int = 0
     blank_key_sales_jpy: Decimal = Decimal(0)
+    #: Rakuten lines looked up with the SKU管理番号 read from their stored
+    #: order, and those looked up without one (no payload, the line id missing
+    #: or ambiguous in it, a different page there, or no key on the line), which
+    #: can match only a page-level row, as every line did before. Lines of other
+    #: channels are in neither: their `channel_sku` is already the sellable unit.
+    keyed_lines: int = 0
+    unkeyed_lines: int = 0
+    #: Keyed lines that resolved only through the page-level row, because no
+    #: active (page, SKU管理番号) row exists: they got whatever the page points at.
+    page_level_fallback_lines: int = 0
+
+
+def _rakuten_payload_lines(payload: object) -> dict[str, tuple[str, str | None]]:
+    """line_id -> (page, SKU管理番号) for one stored Rakuten order.
+
+    `order_items` keeps the page (`channel_sku`) but not the SKU管理番号, so the
+    key has to come from `orders.raw_payload`, the getOrder OrderModel that
+    `RakutenAdapter` passes on verbatim and ingest stores. Each value is read
+    with the adapter's own expressions (`RakutenAdapter._to_normalized` and
+    `_variant_key`), so it is the key ingest derives from that copy today, not
+    a second reading of RMS. It need not be the key the line was created with:
+    before 79ef062 ingest derived none, and the 2026-11-03 re-resolve passed
+    none either, so a line on a page mapped only per SKU could never match. And
+    the copy is the latest one stored, which can be newer than the line:
+    `_ingest_update` replaces `raw_payload` whenever it reads the order again
+    but never rewrites `order_items`. `_stored_variant_key` checks that the page
+    still matches; the key is RMS's latest answer for the line.
+
+    Never raises. A payload that is not a dict, a `PackageModelList` or
+    `ItemModelList` that is not a list, and an element that is not a dict are
+    skipped. Every stored payload passed `_to_normalized` when it was stored,
+    so nothing worse than an empty or missing list is expected; the guards keep
+    one odd payload from aborting the whole run. A line id that occurs twice
+    with a different (page, key) is ambiguous and is left out, so its line gets
+    no key; an identical repeat is harmless.
+    """
+    lines: dict[str, tuple[str, str | None]] = {}
+    ambiguous: set[str] = set()
+    if not isinstance(payload, dict):
+        return lines
+    packages = payload.get("PackageModelList")
+    if not isinstance(packages, list):
+        return lines
+    for package in packages:
+        items = package.get("ItemModelList") if isinstance(package, dict) else None
+        if not isinstance(items, list):
+            continue
+        for ln in items:
+            if not isinstance(ln, dict):
+                continue
+            # Verbatim from `_to_normalized`; a test runs both on the same payloads.
+            line_id = str(ln.get("itemDetailId") or ln.get("itemNumber"))
+            entry = (str(ln.get("manageNumber") or ln.get("itemNumber") or ""), _variant_key(ln))
+            if line_id in ambiguous:
+                continue
+            if lines.setdefault(line_id, entry) != entry:
+                del lines[line_id]
+                ambiguous.add(line_id)
+    return lines
+
+
+def _stored_variant_key(
+    order: Order,
+    item: OrderItem,
+    parsed: dict[int, dict[str, tuple[str, str | None]]],
+) -> str | None:
+    """The SKU管理番号 to look a Rakuten line up with, read from its order.
+
+    Each order's payload is parsed once (`parsed` caches it by order id). The
+    key is used only when the payload line's page is the stored `channel_sku`:
+    placeholder keys such as r-sku00000004 repeat across pages, so a key means
+    something only together with its page.
+    """
+    lines = parsed.get(order.id)
+    if lines is None:
+        lines = parsed[order.id] = _rakuten_payload_lines(order.raw_payload)
+    found = lines.get(item.line_id)
+    if found is None or found[0] != item.channel_sku:
+        return None
+    return found[1]
+
+
+async def _exact_variant_row_exists(
+    session: AsyncSession,
+    *,
+    channel: str,
+    channel_sku: str,
+    marketplace_id: str | None,
+    variant_key: str,
+) -> bool:
+    """Whether step 1 of `resolve_master_sku_id` has a row to match: an active
+    mapping for exactly (page, SKU管理番号), with the same filters. Asked only
+    after a keyed line resolved, so False means it resolved through the
+    page-level row."""
+    found = await session.execute(
+        select(ChannelSkuMapping.id).where(
+            ChannelSkuMapping.channel == channel,
+            ChannelSkuMapping.channel_sku == channel_sku,
+            same_marketplace(ChannelSkuMapping.marketplace_id, marketplace_id),
+            _variant_key_steps(variant_key)[0],
+            ChannelSkuMapping.is_active.is_(True),
+        ),
+    )
+    return found.scalar_one_or_none() is not None
 
 
 async def reresolve_unmapped_lines(
@@ -450,6 +556,14 @@ async def reresolve_unmapped_lines(
     * **True** — the live pass, for lines whose stock has not been settled
       since. It matches what first ingestion would have done.
 
+    Rakuten lines are looked up with their SKU管理番号, read from the stored
+    order (`_stored_variant_key`), as ingest has done since 79ef062.
+    `order_items` keeps only the page, and without the key only a page-level
+    row can match: the backlog's pages have only SKU-level rows, so the run on
+    2026-11-03, which passed no key, filled 0 lines. A line whose key cannot be
+    read is looked up by page alone, as before. Every other channel is looked
+    up without a key, exactly as ingest does.
+
     Nothing here commits; the caller owns the transaction.
     """
     inventory = InventoryService(session)
@@ -464,6 +578,10 @@ async def reresolve_unmapped_lines(
     filled_days: list[date] = []
     blank_key_lines = 0
     blank_key_sales = Decimal(0)
+    keyed_lines = 0
+    unkeyed_lines = 0
+    page_level_fallback_lines = 0
+    parsed_payloads: dict[int, dict[str, tuple[str, str | None]]] = {}
 
     stmt = (
         select(OrderItem, Order)
@@ -487,11 +605,20 @@ async def reresolve_unmapped_lines(
             blank_key_sales += live_amount
             continue
 
+        variant_key: str | None = None
+        if order.channel == ChannelEnum.RAKUTEN:
+            variant_key = _stored_variant_key(order, item, parsed_payloads)
+            if variant_key is None:
+                unkeyed_lines += 1
+            else:
+                keyed_lines += 1
+
         master_sku_id = await resolve_master_sku_id(
             session,
             channel=order.channel,
             channel_sku=item.channel_sku,
             marketplace_id=order.marketplace_id,
+            variant_key=variant_key,
         )
         # Cancelled lines are excluded from both amounts, to match how the KPI
         # counts 未マッピング売上 — otherwise the figure here would not be
@@ -499,12 +626,33 @@ async def reresolve_unmapped_lines(
         amount = live_amount
 
         if master_sku_id is None:
+            if variant_key is not None:
+                # The report lists what is left by page alone; this names the
+                # (page, SKU管理番号) pair to map. Neither the pair nor the page
+                # has an active row.
+                log.info(
+                    "reresolve.unresolved_variant",
+                    channel=order.channel,
+                    channel_sku=item.channel_sku,
+                    variant_key=variant_key,
+                    channel_order_id=order.channel_order_id,
+                    line_id=item.line_id,
+                )
             key = (order.channel, item.channel_sku)
             unresolved.setdefault(key, UnresolvedSku()).add(
                 quantity=item.quantity, ordered_at=order.ordered_at
             )
             unresolved_sales += amount
             continue
+
+        if variant_key is not None and not await _exact_variant_row_exists(
+            session,
+            channel=order.channel,
+            channel_sku=item.channel_sku,
+            marketplace_id=order.marketplace_id,
+            variant_key=variant_key,
+        ):
+            page_level_fallback_lines += 1
 
         item.master_sku_id = master_sku_id
         lines_filled += 1
@@ -552,6 +700,9 @@ async def reresolve_unmapped_lines(
         filled_last_day=max(filled_days) if filled_days else None,
         blank_key_lines=blank_key_lines,
         blank_key_sales_jpy=blank_key_sales,
+        keyed_lines=keyed_lines,
+        unkeyed_lines=unkeyed_lines,
+        page_level_fallback_lines=page_level_fallback_lines,
     )
 
 

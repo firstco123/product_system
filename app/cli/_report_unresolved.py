@@ -25,6 +25,13 @@ def print_report(*, title: str, outcome: ReResolution, dry_run: bool) -> None:
     print(
         f"  マスタSKUを補完した明細 {outcome.lines_filled:>5}件  {_yen(outcome.filled_sales_jpy)}"
     )
+    first, last = outcome.filled_first_day, outcome.filled_last_day
+    if first and last:
+        # The JST order dates of the filled lines, so a dry run already shows
+        # whether any is newer than the last stocktake: the historical pass
+        # gives such a line no stock event, and once filled it is no longer
+        # unmapped, so the live pass never picks it up either.
+        print(f"  補完した明細の注文日    {first} 〜 {last}")
     if outcome.stock_events:
         print(f"  在庫を減らした件数      {outcome.stock_events:>5}件")
     if outcome.cancelled_skipped:
@@ -32,6 +39,22 @@ def print_report(*, title: str, outcome: ReResolution, dry_run: bool) -> None:
     if outcome.unmanaged_skipped:
         print(f"  在庫管理対象外         {outcome.unmanaged_skipped:>5}件")
     print(f"  確定に更新した受注      {outcome.orders_settled:>5}件")
+    if outcome.keyed_lines or outcome.unkeyed_lines:
+        # Rakuten lines only. A line without its SKU管理番号 can match only a
+        # page-level row, which is how the 2026-11-03 run filled 0 lines.
+        print(
+            "\n  楽天の明細のうち"
+            f"\n  SKU管理番号で探した明細     {outcome.keyed_lines:>5}件"
+            f"\n  SKU管理番号なしで探した明細 {outcome.unkeyed_lines:>5}件"
+        )
+    if outcome.page_level_fallback_lines:
+        # Same two-step lookup as ingest: the pair, then the page-level row.
+        # resolve_master_sku_id logs each such line as mapping.page_level_fallback.
+        print(
+            f"\n  ★ ページ単位のマッピングで補完  {outcome.page_level_fallback_lines:>4}件"
+            "\n    色・サイズ別のマッピングがないため、ページ単位のマッピングに紐づけました。"
+            "\n    内訳: ログの mapping.page_level_fallback"
+        )
     if outcome.blank_key_lines:
         # Never silently skipped: it is real revenue, and the fix for it is a
         # different one — the key cannot identify a product at all.

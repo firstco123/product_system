@@ -17,6 +17,15 @@ For lines whose stock has NOT been settled since — a mapping added today, for
 an order from this week — use `reprocess_pending_orders`, which applies them the
 way first ingestion would have.
 
+RAKUTEN LINES ARE LOOKED UP BY SKU管理番号
+
+`order_items` keeps only the page (商品管理番号). Each Rakuten line's SKU管理番号
+is read from its stored order (`orders.raw_payload`), as ingest has read it since
+79ef062, and the line is looked up by the pair. The run on 2026-11-03 passed no
+key, so only page-level rows could match, and the backlog's pages have only
+SKU-level rows: it filled 0 lines. The report counts the lines looked up with
+and without a key.
+
 Rebuild the rollups afterwards, or the corrected attribution never reaches the
 dashboards. `--rebuild-metrics` does it in the same run.
 
@@ -69,6 +78,9 @@ async def run(
         lines_filled=outcome.lines_filled,
         orders_settled=outcome.orders_settled,
         unresolved_skus=len(outcome.unresolved),
+        keyed_lines=outcome.keyed_lines,
+        unkeyed_lines=outcome.unkeyed_lines,
+        page_level_fallback_lines=outcome.page_level_fallback_lines,
         dry_run=dry_run,
     )
 
