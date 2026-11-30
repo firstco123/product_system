@@ -175,7 +175,8 @@ def test_the_manual_explains_the_acceptance_follow_ups(html: str) -> None:
     """Q&A of 2026-10-12: category preview detail, data-quality lists, finding sets."""
     assert "変更前" in html and "変更後" in html
     assert "対象の商品だけの一覧" in html
-    assert "N108silver45 など" in html
+    # N108silver45 stopped being a set at the 2026-11-30 split; 42cm still draws on the pool.
+    assert "N108silver42 など" in html
     assert "も検索できます" in html
 
 
@@ -295,3 +296,106 @@ def test_every_scheduled_job_is_in_the_appendix() -> None:
     source = SCHEDULER_TF.read_text(encoding="utf-8")
     defined = set(re.findall(r'resource "google_cloud_scheduler_job" "(\w+)"', source))
     assert defined == set(SCHEDULED_JOBS)
+
+
+# --- 2026-11-30 改訂 (docs/18 の D24: 項目1〜9・A1〜A5・再実行不可、と入荷の登録) ---------
+#
+# The client's copy of the manual (docs/18) was revised and sent on 11/30. This page is the copy
+# the client operates from, so it says the same: a reconcile approval needs a consultation first,
+# a held item is never retried, Rakuten and pre-count alerts go to the technical contact, the
+# wholesale EDI screen and the gift-set hold are documented, and an arrival goes through 手動調整.
+
+
+def test_the_revision_date_is_shown(html: str) -> None:
+    assert "2026年11月30日 改訂" in html
+
+
+def test_a_reconcile_approval_needs_a_consultation_first(html: str) -> None:
+    """A1/A4: approving a diff overwrites a count with CROSS MALL's figure."""
+    assert "承認する前に必ず技術担当へご相談ください" in html
+    assert "外部データと突き合わせ補正" not in html
+    assert "差分を承認 → 確定" not in html
+    assert "差分は承認せず、技術担当へご連絡ください" in html
+
+
+def test_a_held_item_is_never_retried(html: str) -> None:
+    """A2: 再実行 writes our figure over the one the client typed for a held gift set."""
+    assert "手動運用中の商品の行では" in html
+    assert "手動運用中の商品では押さない" in html
+
+
+def test_the_blocked_retry_is_explained(html: str) -> None:
+    """The sync-error screen shows 再実行不可 instead of the button on the rows
+    set_rakuten_pair_stock wrote."""
+    assert "「再実行不可」と表示される行は" in html
+
+
+def test_rakuten_and_pre_count_alerts_go_to_the_technical_contact(html: str) -> None:
+    """A3 (D-18): resolving re-deducts a pre-count order, and a Rakuten multi-row resolve errors."""
+    assert "古いご注文のアラートは、解決の前に技術担当へご相談ください" in html
+    assert "楽天のアラートは" in html
+
+
+def test_every_screen_in_the_navigation_is_documented(html: str) -> None:
+    """卸売EDI was in the navigation and missing from the manual until 2026-11-30."""
+    source = templates.env.loader.get_source(templates.env, "base.html")[0]
+    labels = re.findall(r"\('/admin[^']*', '([^']+)'\)", source)
+    assert labels, "no navigation labels found in base.html"
+    for label in labels:
+        assert label in html, label
+
+
+def test_the_edi_steps_use_the_screens_own_words(html: str) -> None:
+    """Items 5-8: what the manual tells the client to look for is what the screens render."""
+    upload = templates.env.loader.get_source(templates.env, "wholesale_upload.html")[0]
+    preview = templates.env.loader.get_source(templates.env, "wholesale_preview.html")[0]
+    for label in ("起点にする棚卸", "カットオーバー日を手で指定する", "内容を確認する"):
+        assert label in upload, label
+        assert label in html, label
+    for label in (
+        "この内容で取り込む",
+        "既に取込済み",
+        "明細が在庫マイナスになります",
+        "明細は商品が特定できません",
+        "在庫管理対象外（ギフトバッグ等）",  # noqa: RUF001
+        "カットオーバー当日の明細",
+        "数量0の行",
+        "取り込めません（取引番号の重複）",  # noqa: RUF001
+        "その日までに確定した棚卸で数えた商品の分は、すでに在庫へ反映されています。該当するSKUがあれば二重に引かれます",
+    ):
+        assert label in preview, label
+        assert label in html, label
+
+
+def test_the_edi_cutover_run_is_named_as_the_screen_labels_it(html: str) -> None:
+    """Item 5: the instalment to keep choosing, named the way scope_note recorded it."""
+    from app.services.stocktake import scope_note
+
+    assert f"2026-11-10 / {scope_note([], 76)}" in html
+    assert "日付が新しいものを選ぶのではありません" in html
+    assert "取り込みを見送らないでください" in html
+
+
+def test_the_gift_set_hold_is_documented(html: str) -> None:
+    """Item 9: 48 sets typed by hand on Shopify and Rakuten until the season ends."""
+    assert "クリスマスのギフトセット（販売期間中の手動運用）" in html  # noqa: RUF001
+    assert "クリスマスのギフトセット48件" in html
+    assert "01gift-" in html
+    assert "202612a-" in html
+
+
+def test_an_arrival_is_registered_through_manual_adjust(html: str) -> None:
+    """Agreed with the client on 2026-11-30. The reason is typed because no template says 入荷;
+    adding one should reword that sentence."""
+    from app.ui.routes.adjust import REASON_TEMPLATES
+
+    assert "工場などからの入荷を登録する" in html
+    assert "入荷（11月30日 工場）" in html  # noqa: RUF001
+    assert "理由テンプレートには入荷がないため" in html
+    assert "入荷" not in REASON_TEMPLATES
+    assert "N108gold45・N108silver45" in html
+
+
+def test_the_split_n108_45cm_is_not_called_a_set(html: str) -> None:
+    """N108gold45 / N108silver45 are ordinary masters since the 2026-11-30 split."""
+    assert "N108silver45 など" not in html
