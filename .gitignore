@@ -1,5 +1,6 @@
-# Claude / IDE
-.claude/
+# IDE / local tool directories
+.*/
+!/.github/
 .vscode/
 .idea/
 *.swp

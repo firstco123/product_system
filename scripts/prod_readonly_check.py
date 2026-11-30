@@ -1,8 +1,8 @@
 """Read-only production checks: SELECT queries on the production database, and
 Shopify stock levels.
 
-Claude Code may run this file without a permission prompt (a rule in
-.claude/settings.local.json allows exactly this command), so it must stay
+This file may be run without a confirmation prompt (an allow rule on the
+operator's machine permits exactly this command), so it must stay
 read-only. Review every change to it.
 
 Why it cannot write:
