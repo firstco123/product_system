@@ -233,3 +233,96 @@ def test_the_variant_key_is_none_when_no_sku_is_named() -> None:
     row; "" would be looked up as a real variant key and match nothing."""
     assert _variant_key({"manageNumber": "0012"}) is None
     assert _variant_key({"SkuModelList": []}) is None
+
+
+# ---------- orderProgress -> normalized status (D-17) ----------
+
+#: The 楽天ペイ受注API's own names for each code, and what each must normalize
+#: to. 600 and 700 are payment states that come AFTER shipping, so they read as
+#: sold, exactly like 500; only 800 and 900 are cancellations.
+_PROGRESS = [
+    (100, "注文確認待ち", "pending"),
+    (200, "楽天処理中", "confirmed"),
+    (300, "発送待ち", "confirmed"),
+    (400, "変更確定待ち", "confirmed"),
+    (500, "発送済", "delivered"),
+    (600, "支払手続き中", "delivered"),
+    (700, "支払手続き済", "delivered"),
+    (800, "キャンセル確定待ち", "cancelled"),
+    (900, "キャンセル確定", "returned"),
+]
+
+
+def _raw(progress: object) -> dict[str, object]:
+    return {
+        "orderNumber": "X-1",
+        "orderProgress": progress,
+        "orderDatetime": "2026-11-20T10:00:00+09:00",
+        "PackageModelList": [],
+    }
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(("progress", "label", "expected"), _PROGRESS)
+def test_every_order_progress_code_normalizes_as_the_spec_reads_it(
+    progress: int, label: str, expected: str
+) -> None:
+    """One row per code, so a future edit to one code cannot pass unnoticed."""
+    order = RakutenAdapter._to_normalized(_raw(progress))
+    assert order.status == expected, label
+
+
+@pytest.mark.unit
+def test_the_map_covers_exactly_the_nine_codes() -> None:
+    from app.adapters.rakuten import _STATUS_MAP
+
+    assert sorted(_STATUS_MAP) == [code for code, _, _ in _PROGRESS]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("progress", [600, 700])
+def test_a_paid_order_is_never_read_as_a_cancellation(progress: int) -> None:
+    """D-17. 124 orders were stored cancelled at 600, every one of them shipped.
+    The cancel set is the one ingest compensates on, so a code in it returns
+    stock that was sold."""
+    from app.services.ingest import _CANCEL_STATUSES
+
+    assert RakutenAdapter._to_normalized(_raw(progress)).status not in _CANCEL_STATUSES
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("progress", [800, 900])
+def test_only_800_and_900_are_cancellations(progress: int) -> None:
+    from app.services.ingest import _CANCEL_STATUSES
+
+    assert RakutenAdapter._to_normalized(_raw(progress)).status in _CANCEL_STATUSES
+
+
+@pytest.mark.unit
+def test_the_adapter_agrees_with_the_lookup_commands_spec_reading() -> None:
+    """inspect_rakuten_orders classifies from the raw codes, not from this map.
+    The two must agree on which codes are shipped and which are cancelled."""
+    from app.cli import inspect_rakuten_orders as lookup
+    from app.services.ingest import _CANCEL_STATUSES
+
+    for code in lookup.SHIPPED_PROGRESS:
+        assert RakutenAdapter._to_normalized(_raw(code)).status == "delivered"
+    for code in lookup.CANCELLED_PROGRESS:
+        assert RakutenAdapter._to_normalized(_raw(code)).status in _CANCEL_STATUSES
+    for code in (*lookup.OPEN_PROGRESS, lookup.CHANGE_PENDING_PROGRESS):
+        assert RakutenAdapter._to_normalized(_raw(code)).status not in _CANCEL_STATUSES
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("progress", [0, 150, 999])
+def test_an_unknown_code_is_not_a_cancellation(progress: int) -> None:
+    """A code this map does not know falls back to "confirmed", so no return is
+    ever decided by a code nobody has read the spec for."""
+    assert RakutenAdapter._to_normalized(_raw(progress)).status == "confirmed"
+
+
+@pytest.mark.unit
+def test_an_order_with_no_progress_code_is_not_a_cancellation() -> None:
+    raw = _raw(100)
+    raw.pop("orderProgress")
+    assert RakutenAdapter._to_normalized(raw).status == "confirmed"

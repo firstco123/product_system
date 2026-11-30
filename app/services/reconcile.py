@@ -16,11 +16,14 @@ Approving a diff:
 Skipping a diff just marks the decision as `skipped` (no event, no snapshot
 change).
 
-Per client decision D-6, post-approval pushes to Rakuten/Shopify are NOT
-fired inside this service — they are batched at run finalization time so
-rate limits / retries can be coordinated across SKUs. F1.8 / the admin
-finalize endpoint will iterate the approved diffs and call
-`InventoryPushService.push_single` for each.
+Approving a diff, and finalizing a run, write ONLY our database. Nothing here
+or in either admin screen pushes to a channel, and the finalize endpoint never
+did, whatever this docstring once planned (D-6). An approved figure reaches a
+channel only if a push job selects that master later: the hourly Shopify job
+writes set and shared-stock parents and the few masters named in
+`sku_scope.SCHEDULED_PUSH_ORDINARY_SKUS`, and the Rakuten push writes what it is
+run for. So approving does not bypass a manual hold either; there is no write
+to bypass it with.
 
 The service does not commit; the caller owns transaction boundaries.
 """
@@ -239,6 +242,15 @@ class ReconcileService:
 
         `run_id` is optional and, when given, only asserts that the diff really
         belongs to that run; it does not decide the lock order.
+
+        3. The run must still be pending approval (D-11). A cancelled run's diffs
+           all stay `pending`, because `cancel_run` refuses once anything was
+           approved, so nothing about the diff itself says the run is over.
+           Without this check they could still be applied, from an old tab or by
+           id: on 2026-11-27 the 71 cancelled Shopify audit runs held 40,976
+           approvable rows. A finalized run is refused the same way, even for a
+           diff already approved, so a re-submit after finalizing is an error
+           rather than a silent no-op.
         """
         # Resolve the owning run WITHOUT locking, so the run is always locked first.
         resolved_run_id = (
@@ -253,6 +265,13 @@ class ReconcileService:
                 f"reconcile diff id={diff_id} belongs to run {resolved_run_id}, not {run_id}"
             )
         run = await self._get_run(resolved_run_id)  # 1. run
+        # Checked under the run's lock, so a cancel or finalize committed by
+        # someone else cannot slip in between this check and the write.
+        if run.status != ReconcileRunStatusEnum.PENDING_APPROVAL.value:
+            raise RuntimeError(
+                f"reconcile run id={run.id} is {run.status}, not "
+                f"{ReconcileRunStatusEnum.PENDING_APPROVAL.value}; its diffs cannot be approved"
+            )
         diff = await self._get_diff(diff_id)  # 2. diff
         if diff.decision == ReconcileDiffDecisionEnum.APPROVED.value:
             existing_event = (
@@ -326,10 +345,36 @@ class ReconcileService:
         *,
         diff_id: int,
         approved_by: str,
+        run_id: int | None = None,
     ) -> ReconcileDiff:
         """Mark a diff as skipped — no event, no snapshot change. Reversible
-        by resetting decision to pending."""
-        diff = await self._get_diff(diff_id)
+        by resetting decision to pending.
+
+        Guarded exactly like `approve_diff`: `run_id`, when given, must be the
+        diff's own run, and that run must still be pending approval, checked
+        under the run's lock, taken before the diff's. Without this a stale tab
+        could stamp a cancelled or finalized run's diff, and a POST naming one
+        screen's run and another kind of run's diff id would decide that diff
+        from the wrong screen (D-11, D-12, by the diff id instead of the run id).
+        """
+        resolved_run_id = (
+            await self._session.execute(
+                select(ReconcileDiff.reconcile_run_id).where(ReconcileDiff.id == diff_id)
+            )
+        ).scalar_one_or_none()
+        if resolved_run_id is None:
+            raise ValueError(f"reconcile diff id={diff_id} not found")
+        if run_id is not None and run_id != resolved_run_id:
+            raise ValueError(
+                f"reconcile diff id={diff_id} belongs to run {resolved_run_id}, not {run_id}"
+            )
+        run = await self._get_run(resolved_run_id)  # 1. run
+        if run.status != ReconcileRunStatusEnum.PENDING_APPROVAL.value:
+            raise RuntimeError(
+                f"reconcile run id={run.id} is {run.status}, not "
+                f"{ReconcileRunStatusEnum.PENDING_APPROVAL.value}; its diffs cannot be skipped"
+            )
+        diff = await self._get_diff(diff_id)  # 2. diff
         if diff.decision == ReconcileDiffDecisionEnum.APPROVED.value:
             raise RuntimeError(
                 f"reconcile diff id={diff_id} is already approved; cannot "
@@ -355,10 +400,10 @@ class ReconcileService:
     ) -> ReconcileRun:
         """Transition a run from pending_approval -> applied (or cancelled).
 
-        Does NOT trigger channel pushes; per D-6 those are batched and run
-        by the caller (CLI / admin endpoint) after this returns. The caller
-        can list approved diffs from `applied_count` / by filtering on the
-        decision column.
+        Writes only our database. Nothing pushes to a channel after this
+        returns either: no caller, CLI or admin screen, has a push step (see
+        the module docstring). An approved figure reaches a channel only when a
+        push job later selects that master.
         """
         run = await self._get_run(run_id)
         if run.status == ReconcileRunStatusEnum.APPLIED.value:
@@ -402,10 +447,18 @@ class ReconcileService:
         reason: str | None = None,
     ) -> ReconcileRun:
         """Cancel a run before any approvals are applied. Cannot cancel a
-        run that already has approved diffs."""
+        run that already has approved diffs.
+
+        Nor one that is already cancelled (D-13). A second cancel used to go
+        through and overwrite the first one's record: `notes`, `approved_by`,
+        `approved_at` and `finished_at` then named whoever cancelled last, and
+        why the run was really stopped was lost.
+        """
         run = await self._get_run(run_id)
         if run.status == ReconcileRunStatusEnum.APPLIED.value:
             raise RuntimeError(f"reconcile run id={run_id} is already applied")
+        if run.status == ReconcileRunStatusEnum.CANCELLED.value:
+            raise RuntimeError(f"reconcile run id={run_id} is already cancelled")
         if (run.applied_count or 0) > 0:
             raise RuntimeError(
                 f"reconcile run id={run_id} already has approved diffs; cannot cancel"
@@ -425,8 +478,11 @@ class ReconcileService:
         return run
 
     async def list_approved_diffs(self, run_id: int) -> list[ReconcileDiff]:
-        """Return diffs that the operator approved for this run. Used by the
-        F1.8 CLI / admin endpoint to drive post-approval channel pushes."""
+        """Return diffs that the operator approved for this run.
+
+        Nothing calls this today. It was written for a post-approval push step
+        (D-6) that was never built; approving and finalizing push nothing.
+        """
         result = await self._session.execute(
             select(ReconcileDiff)
             .where(
@@ -439,9 +495,18 @@ class ReconcileService:
 
     # ---------- helpers ----------
 
+    # Every locked read below sets populate_existing. Both admin screens load the
+    # run with session.get() before calling in, and without it SQLAlchemy hands
+    # back that instance as it was, unlocked: the status checked "under the
+    # lock" would be the one read before it, so a cancel committed in between
+    # could still be approved over, or a cancelled run cancelled again.
+
     async def _get_diff(self, diff_id: int) -> ReconcileDiff:
         result = await self._session.execute(
-            select(ReconcileDiff).where(ReconcileDiff.id == diff_id).with_for_update()
+            select(ReconcileDiff)
+            .where(ReconcileDiff.id == diff_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         diff = result.scalar_one_or_none()
         if diff is None:
@@ -450,7 +515,10 @@ class ReconcileService:
 
     async def _get_run(self, run_id: int) -> ReconcileRun:
         result = await self._session.execute(
-            select(ReconcileRun).where(ReconcileRun.id == run_id).with_for_update()
+            select(ReconcileRun)
+            .where(ReconcileRun.id == run_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         run = result.scalar_one_or_none()
         if run is None:
@@ -465,6 +533,7 @@ class ReconcileService:
             select(InventorySnapshot)
             .where(InventorySnapshot.master_sku_id == master_sku_id)
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
         snapshot = result.scalar_one_or_none()
         if snapshot is not None:

@@ -40,6 +40,25 @@ from fastapi.responses import Response
 UTF8_BOM = "﻿"
 
 
+#: First characters that make Excel read a CSV cell as something other than the
+#: text it holds: = + - @ start a formula ("-gold" shows #NAME?), and a digit
+#: starts a number or a date ("0013" shows 13, "1-2" a date).
+_EXCEL_REWRITES = frozenset("=+-@0123456789")
+
+
+def excel_text(value: str) -> str:
+    """`value` as a cell Excel shows exactly as written, for an identifier.
+
+    A cell Excel would rewrite becomes the formula ="value", which Excel shows
+    as that text; csv.writer quotes it. Every other value is returned as it is,
+    so a file read by a program changes only where Excel would have changed it.
+    For identifier columns only: a quantity should stay a number.
+    """
+    if value and value[0] in _EXCEL_REWRITES:
+        return '="' + value.replace('"', '""') + '"'
+    return value
+
+
 def csv_body(header: Sequence[str], rows: Iterable[Sequence[Any]]) -> str:
     """Render a CSV to a string. No BOM here — `csv_response` adds it."""
     buf = io.StringIO()

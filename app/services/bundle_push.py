@@ -124,7 +124,7 @@ class BundlePushService:
         )
         return list(result.scalars().all())
 
-    async def masters_mapped_on(self, channel: str) -> list[int]:
+    async def masters_mapped_on(self, channel: str, *, include_held: bool = False) -> list[int]:
         """Every live, stock-managed master with an active mapping on this channel.
 
         `all_bundle_ids` cannot serve a Rakuten stock push: that catalogue is
@@ -139,7 +139,12 @@ class BundlePushService:
         rate-limited job. Masters on a manual hold are excluded for a different
         reason — someone is maintaining that number by hand — but by the same
         `auto_push_conditions`, so a hold cannot apply to one channel only.
+
+        `include_held` is for the read-only comparison report alone, which has
+        to list a held master to say that it is held. Nothing that writes
+        passes it.
         """
+        hold_filter = [] if include_held else auto_push_conditions()
         result = await self._session.execute(
             select(ChannelSkuMapping.master_sku_id)
             .join(MasterSku, MasterSku.id == ChannelSkuMapping.master_sku_id)
@@ -148,7 +153,7 @@ class BundlePushService:
                 ChannelSkuMapping.is_active.is_(True),
                 MasterSku.is_stock_managed.is_(True),
                 MasterSku.archived_at.is_(None),
-                *auto_push_conditions(),
+                *hold_filter,
             )
             .distinct()
             .order_by(ChannelSkuMapping.master_sku_id)

@@ -15,8 +15,10 @@ Sub-commands map 1:1 to ReconcileService methods:
   skip       Skip one diff (no event, no snapshot change).
   finalize   Transition a run to applied. Requires all diffs decided.
              Operators MUST pass --notes containing a verification
-             sentinel (e.g. VERIFICATION_DO_NOT_PUSH_F17_*) so the
-             D-6 batched push step can filter the run out.
+             sentinel (e.g. VERIFICATION_DO_NOT_PUSH_F17_*), which marks
+             the run as a verification in its record. No push step reads
+             it: approving and finalizing write only our database, and the
+             D-6 batched push step this was kept for was never built.
   cancel     Cancel a run with no approvals.
   dry-run    Same as start but rolls back; reports the diff summary only.
 
@@ -67,8 +69,9 @@ EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_USAGE = 2
 
-# Operators MUST tag verification finalizes with this prefix so the D-6
-# batched-push step can filter the run out of channel pushes.
+# Operators MUST tag verification finalizes with this prefix, which marks the
+# run as a verification in its record. It was meant for a D-6 batched-push step
+# to filter on; that step was never built, and finalizing pushes nothing.
 VERIFICATION_NOTES_PREFIX = "VERIFICATION_DO_NOT_PUSH_F17_"
 
 
@@ -186,7 +189,7 @@ async def cmd_finalize(args: argparse.Namespace) -> int:
     if not args.notes.startswith(VERIFICATION_NOTES_PREFIX):
         sys.stderr.write(
             f"error: --notes must start with {VERIFICATION_NOTES_PREFIX!r} "
-            "so the D-6 batched-push step filters this run out.\n"
+            "so the run's record marks it as a verification.\n"
         )
         return EXIT_USAGE
     async with async_session_factory() as session, session.begin():

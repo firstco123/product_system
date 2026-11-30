@@ -553,8 +553,8 @@ def test_a_line_takes_only_its_own_packages_ship_dates() -> None:
 
 def test_the_progress_labels_are_the_specs_not_the_adapters() -> None:
     """600 and 700 come after shipping; only 800 and 900 are cancellations. The
-    adapter maps 600 and 700 to cancelled (D-17), and its comments are wrong
-    from 400 up, so nothing here reads `_STATUS_MAP`."""
+    adapter mapped 600 and 700 to cancelled until s8 (D-17), and `_STATUS_MAP`
+    normalizes for ingest rather than labelling, so nothing here reads it."""
     assert sorted(cli.PROGRESS_LABELS) == list(range(100, 1000, 100))
     assert cli.PROGRESS_LABELS[600] == "支払手続き中"
     assert cli.PROGRESS_LABELS[900] == "キャンセル確定"

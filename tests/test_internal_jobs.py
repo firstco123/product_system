@@ -289,3 +289,92 @@ def test_every_scheduled_job_routes_through_the_alerting_helper() -> None:
     # Each scheduled job either calls _run_job or handles its own notification.
     assert source.count("_run_job(") >= 4
     assert "_job_result" not in source
+
+
+# ---------- the scheduled Rakuten push (RK-SCHED, D19) ----------
+
+
+def _outcome(**fields):
+    from app.cli.push_rakuten_stock import BatchOutcome
+
+    return BatchOutcome(**fields)
+
+
+async def test_the_rakuten_push_runs_the_batched_all_path(monkeypatch) -> None:
+    """Never a dry run, never a hand-picked list, and silent on stdout: the
+    structured log is the scheduled job's record."""
+    seen: dict[str, object] = {}
+
+    async def fake_batch(**kwargs):
+        seen.update(kwargs)
+        return _outcome(masters=600, pairs=1086, written=850, succeeded=850, requests=3)
+
+    monkeypatch.setattr(internal_jobs.push_rakuten_stock, "run_batch", fake_batch)
+    result = await internal_jobs.trigger_rakuten_push()
+
+    assert seen == {
+        "sku_codes": [],
+        "push_all": True,
+        "limit": None,
+        "dry_run": False,
+        "triggered_by": "cloud_scheduler",
+        "echo": None,
+        "send_budget": 120.0,
+        "finish_budget": 150.0,
+    }
+    assert result["status"] == "ok"
+    assert result["exit_code"] == "0"
+    assert (result["written"], result["succeeded"], result["requests"]) == ("850", "850", "3")
+
+
+async def test_an_unconfirmed_rakuten_write_is_a_500_and_an_alert(monkeypatch) -> None:
+    async def failed(**_kwargs):
+        return _outcome(exit_code=1, written=4, failed=1)
+
+    recorder = _Recorder()
+    monkeypatch.setattr(internal_jobs.push_rakuten_stock, "run_batch", failed)
+    monkeypatch.setattr(internal_jobs, "get_slack_notifier", lambda: recorder)
+
+    with pytest.raises(HTTPException) as raised:
+        await internal_jobs.trigger_rakuten_push()
+    assert raised.value.status_code == 500
+    assert len(recorder.sent) == 1
+
+
+async def test_a_crashed_rakuten_push_is_a_500_and_an_alert(monkeypatch) -> None:
+    """The lapsing licence key (12/21) arrives as an exception, as the poll's did."""
+
+    async def crashes(**_kwargs):
+        raise RuntimeError("Rakuten RMS credentials are missing from settings")
+
+    recorder = _Recorder()
+    monkeypatch.setattr(internal_jobs.push_rakuten_stock, "run_batch", crashes)
+    monkeypatch.setattr(internal_jobs, "get_slack_notifier", lambda: recorder)
+
+    with pytest.raises(HTTPException) as raised:
+        await internal_jobs.trigger_rakuten_push()
+    assert raised.value.status_code == 500
+    assert recorder.sent[0]["level"] == "critical"
+
+
+async def test_a_rakuten_push_that_finds_the_lock_taken_is_a_quiet_200(monkeypatch) -> None:
+    """Someone else is already doing it: success, like the rollup's skip."""
+
+    async def locked(**_kwargs):
+        return _outcome(skipped_locked=True)
+
+    recorder = _Recorder()
+    monkeypatch.setattr(internal_jobs.push_rakuten_stock, "run_batch", locked)
+    monkeypatch.setattr(internal_jobs, "get_slack_notifier", lambda: recorder)
+
+    result = await internal_jobs.trigger_rakuten_push()
+    assert result == {"status": "skipped", "reason": "another Rakuten push is running"}
+    assert recorder.sent == []
+
+
+def test_the_rakuten_push_is_mounted_behind_the_router_guard() -> None:
+    paths = {r.path for r in internal_jobs.router.routes}  # type: ignore[attr-defined]
+    assert "/internal/jobs/rakuten-push" in paths
+    from app.api.auth_internal import require_internal_caller
+
+    assert any(d.dependency is require_internal_caller for d in internal_jobs.router.dependencies)

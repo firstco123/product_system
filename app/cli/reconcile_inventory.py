@@ -12,8 +12,9 @@ against the actual CROSS MALL export.
 
 After diff detection the run lands in `pending_approval` state; the
 operator reviews the diffs in the admin UI (F3.2), approves or skips each
-one, and finalizes. Per D-6, channel pushes are NOT triggered from this
-CLI — they are batched once finalize_run returns, by a separate step.
+one, and finalizes. Nothing here pushes to a channel, and nothing does after
+finalize_run returns either: the separate D-6 push step was never built, and
+approving or finalizing writes only our database.
 
 Usage:
     py -m app.cli.reconcile_inventory \\

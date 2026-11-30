@@ -190,8 +190,18 @@
     </div>
   </div>
 {% elif run.status == 'applied' %}
+  {#
+    D-9: approving wrote the stock and nothing else; finalizing only closed the
+    run. Only the pages the hourly Shopify job writes (sets, shared-stock pages,
+    N108 45cm and 約42cm) follow, at the :00 after each approval, when it
+    changed the stock they are derived from. The banner is read days later and
+    on runs with nothing approved, so it says when, not "the next :00". The
+    Rakuten half holds while rakuten_push_hourly is paused
+    (infra/terraform/scheduler.tf); reword it, with the finalized flash and
+    manual.html, when that job starts.
+  #}
   <div class="rounded-xl border border-emerald-200 bg-emerald-50 px-5 py-4 text-sm text-emerald-800">
-    この照合は確定済みです（{{ run.applied_count }} 件を反映）。チャネルへの在庫反映は定期同期で行われます。
+    この照合は確定済みです（{{ run.applied_count }} 件を反映）。在庫数は各差分を承認した時点で変わっており、確定は照合を締めるだけです。楽天・Shopify の在庫数は、承認・確定では書き換わりません。ただし、1時間ごとに自動で書き込む商品（組み合わせ商品、足用と在庫を共有する腕用の商品、N108 の45cmと約42cm）は、もとになる在庫数（構成品や足用の在庫数など）が承認で変わると、その次の毎時0分に Shopify の数も変わります（手動運用中の商品を除きます）。
   </div>
 {% elif run.status == 'cancelled' %}
   <div class="rounded-xl border border-ink-200 bg-ink-50 px-5 py-4 text-sm text-ink-600">

@@ -11,8 +11,14 @@ Two connected surfaces:
 
 * **リコンサイル** — list runs, review each run's diffs, approve/skip
   individual diffs, and finalize or cancel the run. Approving a diff writes
-  a stocktake event + updates the snapshot (via ReconcileService); channel
-  pushes stay batched per D-6 (the scheduled push job propagates).
+  a stocktake event + updates the snapshot (via ReconcileService), and nothing
+  else: neither approving nor finalizing pushes to any channel (D-6). An
+  ordinary master's corrected figure reaches Shopify only if the hourly set
+  push names it (`sku_scope.SCHEDULED_PUSH_ORDINARY_SKUS`).
+
+Every route that takes a run id checks that the run is one this screen shows
+(`_SHOWN_HERE`), not just the detail page: the POSTs and the export are
+reachable by id alone (D-12).
 """
 
 from __future__ import annotations
@@ -64,6 +70,25 @@ MAX_ROW_ISSUES = 50
 #: the same queue rather than needing a second one. The stocktake does not
 #: appear here - it gets its own screen in W9.
 _SHOWN_HERE = frozenset(str(t) for t in EXTERNAL_CHECK_TYPES)
+
+
+async def _shown_run(session: AsyncSession, run_id: int) -> ReconcileRun | None:
+    """The run, or None when it does not exist or is not a kind shown here.
+
+    A stocktake rendered here would offer this screen's wording and actions
+    over a different kind of count, so a run of another type is treated as not
+    found rather than 403: the screen simply does not address those runs. Every
+    route that takes a run id goes through this, because a screen that will not
+    DISPLAY a run must not finalize, cancel or export it either (D-12).
+    """
+    run = await session.get(ReconcileRun, run_id)
+    if run is None or run.run_type not in _SHOWN_HERE:
+        return None
+    return run
+
+
+def _not_found() -> Response:
+    return RedirectResponse(url="/admin/reconcile?flash=notfound", status_code=303)
 
 
 # ---------------------------------------------------------------------------
@@ -278,12 +303,9 @@ async def reconcile_detail(
     operator: OperatorDep,
     session: AsyncSession = Depends(get_session),
 ) -> Response:
-    run = await session.get(ReconcileRun, run_id)
-    # A stocktake rendered here would offer this screen's wording and actions
-    # over a different kind of count. Treated as not found rather than 403: the
-    # screen simply does not address those runs.
-    if run is None or run.run_type not in _SHOWN_HERE:
-        return RedirectResponse(url="/admin/reconcile?flash=notfound", status_code=303)
+    run = await _shown_run(session, run_id)
+    if run is None:
+        return _not_found()
     diff_rows = (
         (
             await session.execute(
@@ -352,9 +374,8 @@ async def _diff_action(
     # The detail screen already refuses runs of another type, but these POSTs
     # are reachable by id alone. A screen that will not DISPLAY a stocktake must
     # not MUTATE one either; the same guard belongs on both.
-    run = await session.get(ReconcileRun, run_id)
-    if run is None or run.run_type not in _SHOWN_HERE:
-        return RedirectResponse(url="/admin/reconcile?flash=notfound", status_code=303)
+    if await _shown_run(session, run_id) is None:
+        return _not_found()
     # Explicit commit, NOT `async with session.begin()`: the `get` above has
     # already begun a transaction, and a second `begin()` raises
     # InvalidRequestError. It did, on every approve and skip, from the day this
@@ -366,7 +387,7 @@ async def _diff_action(
         if approve:
             await svc.approve_diff(run_id=run_id, diff_id=diff_id, approved_by=operator)
         else:
-            await svc.skip_diff(diff_id=diff_id, approved_by=operator)
+            await svc.skip_diff(run_id=run_id, diff_id=diff_id, approved_by=operator)
     except (RuntimeError, ValueError):
         await session.rollback()
         return RedirectResponse(url=f"/admin/reconcile/{run_id}?flash=difffailed", status_code=303)
@@ -381,13 +402,18 @@ async def reconcile_finalize(
     operator: OperatorDep,
     session: AsyncSession = Depends(get_session),
 ) -> Response:
+    if await _shown_run(session, run_id) is None:
+        return _not_found()
+    # Explicit commit, not `session.begin()`: the type check above has already
+    # begun a transaction (see `_diff_action`).
     try:
-        async with session.begin():
-            await ReconcileService(session).finalize_run(run_id=run_id, approved_by=operator)
+        await ReconcileService(session).finalize_run(run_id=run_id, approved_by=operator)
     except (RuntimeError, ValueError):
+        await session.rollback()
         return RedirectResponse(
             url=f"/admin/reconcile/{run_id}?flash=finalizefailed", status_code=303
         )
+    await session.commit()
     return RedirectResponse(url=f"/admin/reconcile/{run_id}?flash=finalized", status_code=303)
 
 
@@ -397,15 +423,18 @@ async def reconcile_cancel(
     operator: OperatorDep,
     session: AsyncSession = Depends(get_session),
 ) -> Response:
+    if await _shown_run(session, run_id) is None:
+        return _not_found()
     try:
-        async with session.begin():
-            await ReconcileService(session).cancel_run(
-                run_id=run_id, cancelled_by=operator, reason="admin UI cancel"
-            )
+        await ReconcileService(session).cancel_run(
+            run_id=run_id, cancelled_by=operator, reason="admin UI cancel"
+        )
     except (RuntimeError, ValueError):
+        await session.rollback()
         return RedirectResponse(
             url=f"/admin/reconcile/{run_id}?flash=cancelfailed", status_code=303
         )
+    await session.commit()
     return RedirectResponse(url=f"/admin/reconcile/{run_id}?flash=cancelled", status_code=303)
 
 
@@ -415,6 +444,8 @@ async def reconcile_export(
     operator: OperatorDep,
     session: AsyncSession = Depends(get_session),
 ) -> Response:
+    if await _shown_run(session, run_id) is None:
+        return _not_found()
     rows = (
         await session.execute(
             select(
@@ -461,13 +492,40 @@ def _flash(token: str | None) -> dict[str, str] | None:
         "created": ("ok", "取込が完了しました。差分を確認し、承認・確定してください。"),
         "approved": ("ok", "差分を承認し、在庫へ反映しました。"),
         "skipped": ("ok", "差分をスキップしました。"),
-        "finalized": ("ok", "確定しました。チャネルへの反映は定期同期で行われます。"),
+        # Approving changed the stock; finalizing only closes the run, and
+        # neither writes a channel (D-9). Only the pages the hourly Shopify job
+        # writes follow, at the :00 after each approval that changed the stock
+        # they are derived from, and never a held one. The Rakuten half holds
+        # while rakuten_push_hourly is paused (infra/terraform/scheduler.tf):
+        # reword it, and reconcile_detail.html and manual.html, when that job
+        # starts. The banner below the diffs names the hourly pages.
+        "finalized": (
+            "ok",
+            "照合を確定しました。確定は照合を締めるだけで、在庫数は各差分を承認した時点で"
+            "変わっています。楽天・Shopify の在庫数は、承認・確定では書き換わりません。"
+            "ただし、1時間ごとに自動で書き込む商品は、構成品などのもとになる在庫数が承認で"
+            "変わると、その次の毎時0分に Shopify の数も変わります。"
+            "手動運用中の商品は除きます。",
+        ),
         "cancelled": ("ok", "この照合を取り消しました。"),
         "notfound": ("error", "対象の照合が見つかりません。"),
         "badcsv": ("error", "CSVを検証できませんでした。もう一度アップロードしてください。"),
-        "difffailed": ("error", "この差分は処理できませんでした(状態を確認してください)。"),
-        "finalizefailed": ("error", "未処理の差分が残っているため確定できません。"),
-        "cancelfailed": ("error", "承認済みの差分があるため取り消せません。"),
+        # Shown for a refused スキップ as well as a refused 承認, and for a diff
+        # already decided on a run that is still pending (approve_diff refuses a
+        # skipped diff, skip_diff an approved one), so it names both actions.
+        "difffailed": (
+            "error",
+            "この差分は処理できませんでした。承認・スキップできるのは、承認待ちの照合の"
+            "未処理の差分だけです(状態を確認してください)。",
+        ),
+        "finalizefailed": (
+            "error",
+            "確定できませんでした。未処理の差分が残っているか、この照合は取り消し済みです。",
+        ),
+        "cancelfailed": (
+            "error",
+            "取り消せませんでした。承認済みの差分があるか、この照合は確定または取り消し済みです。",
+        ),
     }
     if not token or token not in table:
         return None

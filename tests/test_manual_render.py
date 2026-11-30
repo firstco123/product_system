@@ -16,6 +16,9 @@ They check content, not layout. Rewording is expected; dropping a rule is not.
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import pytest
 
 from app.ui.deps import templates
@@ -174,3 +177,121 @@ def test_the_manual_explains_the_acceptance_follow_ups(html: str) -> None:
     assert "対象の商品だけの一覧" in html
     assert "N108silver45 など" in html
     assert "も検索できます" in html
+
+
+# --- 照合とチャネルへの書き込み (D-9) ----------------------------------------
+#
+# Approving a reconcile diff writes our stock and nothing else, and 確定 only
+# closes the run. The manual said 確定 skipped what was still undecided, that 確定
+# changed stock and that Shopify was written; the dashboard read as "approve
+# until the yellow count is 0", while approving a morning audit put Shopify's
+# stale figure back over a count. The wording agreed for the client's copy of
+# the manual (docs/18) is pinned here.
+
+
+def test_the_dashboard_count_is_explained_by_the_paused_audit(html: str) -> None:
+    assert "2026年11月26日から停止しているため、通常は 0 のままです" in html
+    assert "0 以外の場合は、差分を承認する前に技術担当へご相談ください" in html
+    assert "この3つが 0 になっていれば" not in html
+
+
+def test_the_daily_check_does_not_ask_for_approvals(html: str) -> None:
+    assert "未解決アラートと同期エラーが 0 で、承認待ちの照合も 0 のままであれば" in html
+    assert "承認待ちの照合を 0 にするために差分を承認する必要はありません" in html
+
+
+def test_finalizing_is_described_as_closing_the_run(html: str) -> None:
+    """finalize_run refuses while a diff is undecided, so 確定 skips nothing,
+    and it changes no stock: each approval already has."""
+    assert "見送り扱い" not in html
+    assert "未処理の差分が残っている間は確定できません" in html
+    assert "確定では在庫は変わりません" in html
+
+
+def test_the_reconcile_steps_use_the_screens_own_words(html: str) -> None:
+    """The reconcile screen records an undecided diff only through スキップ, and
+    its button reads 確定する; 見送り is the stocktake screen's word."""
+    assert "承認しなかった差分は「見送り」" not in html
+    assert "スキップした差分は、在庫を変えずに「スキップ」として記録に残ります" in html
+    assert "確定する</span> でその回の照合を締められます" in html
+
+
+def test_the_warning_names_approval_as_what_changes_stock(html: str) -> None:
+    assert "リコンサイルの「確定」" not in html
+    assert "確定前に" not in html
+    assert "リコンサイルの「承認」・棚卸の「承認」・手動調整は在庫を実際に変更します" in html
+    assert "「確定」はその回を締めるだけで、在庫は変わりません" in html
+    assert "承認の前に技術担当へご相談ください" in html
+
+
+def test_the_appendix_says_what_writes_each_channel(html: str) -> None:
+    """Rakuten is not written yet, and Shopify only for the hourly pages: an
+    ordinary master's Shopify stock is CROSS MALL's (D-9)."""
+    assert "Shopify へは反映されます" not in html
+    assert "楽天への在庫の書き込みは、まだ稼働していません" in html
+    assert "ご承認をいただくまで停止しています" in html
+    # The relinking and the "-" keys are still to do (letter 2), and the
+    # window is still to be agreed (letters 1 and 2).
+    assert "対応付けは済んでおり" not in html
+    assert "付け替えなどが残っており" in html
+    assert "稼働の前に済ませます" in html
+    assert "稼働の開始日時と書き込む時間帯は、別途ご相談のうえで決めます" in html
+    assert "N108 の45cmと約42cm" in html
+    assert "通常の商品の Shopify の在庫数は CROSS MALL から更新されます" in html
+
+
+SCHEDULER_TF = Path("infra/terraform/scheduler.tf")
+
+#: Every job in scheduler.tf: its cron there (UTC), whether it is paused, and
+#: what the appendix says about it (JST). Times are written in two zones in two
+#: files, so a change to one side is not noticed by reading the other.
+SCHEDULED_JOBS: dict[str, tuple[str, bool, str]] = {
+    "rakuten_poll": ("*/5 * * * *", False, "楽天の受注取得（5分ごと）"),  # noqa: RUF001
+    "shopify_poll": ("*/15 * * * *", False, "Shopify の受注取得（15分ごと）"),  # noqa: RUF001
+    "bundle_push_hourly": ("0 * * * *", False, "Shopify への在庫書き込み（毎時0分）"),  # noqa: RUF001
+    "rollup_hourly": ("20 * * * *", False, "分析の集計（毎時20分"),  # noqa: RUF001
+    "rollup_nightly_repair": ("10 19 * * *", False, "毎日4時10分の修復"),
+    "bq_export_daily": ("0 18 * * *", False, "BigQuery エクスポート（毎日3時）"),  # noqa: RUF001
+    "rakuten_push_hourly": (
+        "30 1-10 * * *",
+        True,
+        "楽天への在庫書き込み（毎日10時30分〜19時30分の毎時30分）は停止中",  # noqa: RUF001
+    ),
+    "shopify_audit_daily": (
+        "0 21 * * *",
+        True,
+        "毎朝6時の Shopify 在庫の照合（承認待ちの照合を作成）は 2026年11月26日から停止",  # noqa: RUF001
+    ),
+}
+
+
+def _job(name: str) -> str:
+    source = SCHEDULER_TF.read_text(encoding="utf-8")
+    start = source.index(f'resource "google_cloud_scheduler_job" "{name}"')
+    following = source.find('\nresource "', start + 1)
+    return source[start : following if following != -1 else len(source)]
+
+
+def _setting(block: str, key: str) -> str | None:
+    found = re.search(rf"^\s*{key}\s*=\s*(.+?)\s*(?:#.*)?$", block, re.MULTILINE)
+    return found.group(1) if found else None
+
+
+@pytest.mark.parametrize("job", sorted(SCHEDULED_JOBS))
+def test_the_appendix_lists_each_job_as_terraform_defines_it(html: str, job: str) -> None:
+    """Switching the Rakuten job on, or the audit back on, fails here until the
+    manual says so. The same change rewords the reconcile screen's finalized
+    flash and reconcile_detail.html, which also say Rakuten is not written."""
+    cron, paused, words = SCHEDULED_JOBS[job]
+    block = _job(job)
+    assert _setting(block, "schedule") == f'"{cron}"'
+    assert _setting(block, "time_zone") == '"Etc/UTC"'
+    assert (_setting(block, "paused") == "true") is paused
+    assert words in html
+
+
+def test_every_scheduled_job_is_in_the_appendix() -> None:
+    """A job added to scheduler.tf without a line in the manual fails here."""
+    source = SCHEDULER_TF.read_text(encoding="utf-8")
+    defined = set(re.findall(r'resource "google_cloud_scheduler_job" "(\w+)"', source))
+    assert defined == set(SCHEDULED_JOBS)

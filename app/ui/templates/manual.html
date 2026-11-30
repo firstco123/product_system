@@ -100,9 +100,9 @@
     <ul class="list-disc list-outside pl-5 space-y-1.5 text-sm text-ink-700 marker:text-brand-500">
       <li><strong>未解決アラート</strong>（赤）: 対応表が無くて止まっている注文の件数。0 以外なら対応が必要です。</li>
       <li><strong>同期エラー（要対応）</strong>（赤）: 在庫反映に失敗した件数。0 以外なら「同期エラー」画面で確認します。</li>
-      <li><strong>承認待ちの照合</strong>（黄）: リコンサイルで承認待ちの件数。0 以外なら「リコンサイル」画面で確認します。</li>
+      <li><strong>承認待ちの照合</strong>（黄）: リコンサイルで承認待ちの件数。毎朝の Shopify との自動の照合は 2026年11月26日から停止しているため、通常は 0 のままです。0 以外の場合は、差分を承認する前に技術担当へご相談ください。</li>
     </ul>
-    {{ note('毎日の確認ポイント: この3つが 0 になっていれば、基本的に運用は正常です。') }}
+    {{ note('毎日の確認ポイント: 未解決アラートと同期エラーが 0 で、承認待ちの照合も 0 のままであれば、基本的に運用は正常です。承認待ちの照合を 0 にするために差分を承認する必要はありません。') }}
   </section>
 
   <!-- 2 在庫一覧 -->
@@ -192,8 +192,8 @@
     </div>
     <ul class="list-disc list-outside pl-5 space-y-1.5 text-sm text-ink-700 marker:text-brand-500">
       <li>取込の時点では在庫は変わりません。<strong>承認した差分だけ</strong>が在庫に反映されます。</li>
-      <li>承認しなかった差分は「見送り」として記録に残ります。</li>
-      <li>{{ ui('確定') }} を押すと、未承認の差分は見送り扱いになり、その回の照合は終了します。</li>
+      <li>スキップした差分は、在庫を変えずに「スキップ」として記録に残ります。</li>
+      <li>すべての差分について {{ ui('承認') }} または {{ ui('スキップ') }} を選ぶと、{{ ui('確定する') }} でその回の照合を締められます（未処理の差分が残っている間は確定できません）。在庫が変わるのは各差分を承認した時点で、確定では在庫は変わりません。</li>
     </ul>
     {{ warn('差分が異常に多いときは、取り込んだCSVが正しいか先に確認してください。CSVの中身が間違っていると、そのまま在庫が書き換わります。') }}
   </section>
@@ -360,7 +360,7 @@
         </table>
       </div>
     </div>
-    {{ warn('リコンサイルの「確定」・棚卸の「承認」・手動調整は在庫を実際に変更します。確認画面の内容をよく確認してから実行してください。大量の差分承認など判断に迷う操作は、確定前に技術担当へご相談ください。') }}
+    {{ warn('リコンサイルの「承認」・棚卸の「承認」・手動調整は在庫を実際に変更します。「承認」は押した時点で在庫が変わります（確認画面はありません）。「確定」はその回を締めるだけで、在庫は変わりません。手動調整は、確認画面の内容をよく確認してから実行してください。大量の差分承認など判断に迷う操作は、承認の前に技術担当へご相談ください。') }}
   </section>
 
   <!-- Appendix -->
@@ -368,8 +368,16 @@
     <h2 class="text-[11px] font-semibold tracking-[0.14em] uppercase text-ink-400 mb-3">補足（技術担当者向け）</h2>
     <ul class="list-disc list-outside pl-5 space-y-1.5 text-xs text-ink-500 marker:text-ink-300">
       <li>管理画面の認証は Basic 認証。内部ジョブのエンドポイントは Google 署名トークンで検証。</li>
-      <li>楽天への在庫Pushは、対象カタログが「項目選択肢別在庫」方式のため別途対応（Shopify へは反映されます）。</li>
-      <li>定期ジョブ: 楽天/Shopify ポーリング、バンドル在庫Push（毎時）、日次集計ロールアップ（毎時＋日次修復）、リコンサイル（毎朝 JST 06:00・承認待ちで作成）、BigQuery エクスポート。</li>
+      {#
+        The Rakuten sentences hold while rakuten_push_hourly is paused, and the
+        job list matches infra/terraform/scheduler.tf (UTC there, JST here).
+        tests/test_manual_render.py checks both against that file; reword these
+        lines, the reconcile screen's finalized flash and reconcile_detail.html
+        in the change that switches the Rakuten job on.
+      #}
+      <li>楽天への在庫の書き込みは、まだ稼働していません。1時間ごとに書き込む定期ジョブは、ご承認をいただくまで停止しています。項目選択肢別在庫（SKU単位）での対応付けは、重複して登録された商品から正しい商品への付け替えなどが残っており、「-」で始まるSKU管理番号の扱いとあわせて、稼働の前に済ませます。稼働の開始日時と書き込む時間帯は、別途ご相談のうえで決めます。</li>
+      <li>このシステムが Shopify へ自動で在庫数を書き込むのは、1時間ごとに自動で書き込む商品（組み合わせ商品、足用と在庫を共有する腕用の商品、N108 の45cmと約42cm）だけです。手動運用中の商品は書き込みません。通常の商品の Shopify の在庫数は CROSS MALL から更新されます。</li>
+      <li>定期ジョブ（<code>infra/terraform/scheduler.tf</code>。時刻は日本時間）: 楽天の受注取得（5分ごと）、Shopify の受注取得（15分ごと）、組み合わせ商品・共有在庫の Shopify への在庫書き込み（毎時0分）、分析の集計（毎時20分と、毎日4時10分の修復）、BigQuery エクスポート（毎日3時）。楽天への在庫書き込み（毎日10時30分〜19時30分の毎時30分）は停止中で、毎朝6時の Shopify 在庫の照合（承認待ちの照合を作成）は 2026年11月26日から停止しています。</li>
       <li>分析の数値は日次ロールアップ（<code>daily_kpi_snapshots</code> ほか）を読みます。受注データからの直接集計との突合は <code>verify_analytics_totals</code> で確認できます。</li>
       <li>マッピングを一括追加した後は <code>reresolve_order_items --rebuild-metrics</code>。在庫は変更せず、売上の帰属のみを補正して該当期間を再集計します。</li>
     </ul>

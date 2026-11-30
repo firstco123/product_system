@@ -49,7 +49,7 @@
   </div>
 </div>
 
-{% if pending_count %}
+{% if pending_count and run.status == 'pending_approval' %}
   <div class="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-800 leading-relaxed">
     承認すると、選択した商品の在庫数が<strong>実数で上書き</strong>されます。
     調整の履歴はイベントとして残りますので、誤って承認した場合も手動調整で戻せます。
@@ -59,7 +59,11 @@
 <form method="post" id="diffForm" class="bg-white rounded-xl border border-ink-200 overflow-hidden">
   <div class="px-4 py-3 border-b border-ink-200 flex flex-wrap items-center justify-between gap-3">
     <h2 class="text-sm font-semibold text-ink-800">差分一覧</h2>
-    {% if pending_count %}
+    {#
+      承認待ちの棚卸だけが承認・見送りを受け付ける。取消済みの棚卸の差分は
+      すべて未承認のまま残るため、件数だけで判断するとボタンが出てしまう (D-11)。
+    #}
+    {% if pending_count and run.status == 'pending_approval' %}
       {#
         「全件承認」のエンドポイントは作らない。空フォームでの誤送信が
         100件の無確認反映になりうるため、送るのは常に明示的なID列にする。
@@ -81,7 +85,7 @@
       <thead class="bg-ink-50 text-ink-600 text-xs uppercase tracking-wide border-b border-ink-200 sticky top-0">
         <tr>
           <th class="px-4 py-3 w-10">
-            {% if pending_count %}
+            {% if pending_count and run.status == 'pending_approval' %}
               <input type="checkbox" id="selectAll" class="rounded border-ink-300" aria-label="すべて選択" />
             {% endif %}
           </th>
@@ -97,7 +101,7 @@
         {% for d in diffs %}
           <tr {{ ui.row_attrs('std-' ~ d.id) }} class="hover:bg-ink-50/60 transition">
             <td class="px-4 py-2.5">
-              {% if d.decision == 'pending' %}
+              {% if d.decision == 'pending' and run.status == 'pending_approval' %}
                 <input type="checkbox" name="diff_ids" value="{{ d.id }}"
                        class="diffCheck rounded border-ink-300" />
               {% endif %}

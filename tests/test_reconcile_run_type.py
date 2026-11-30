@@ -15,6 +15,7 @@ the five area designs, which is why the last test here reads the source.
 
 from __future__ import annotations
 
+import ast
 import pathlib
 import re
 
@@ -78,6 +79,28 @@ def test_every_module_that_reads_runs_names_a_run_type() -> None:
     )
 
 
+def _calls(node: ast.AST) -> set[str]:
+    """The plain names this function calls."""
+    return {
+        call.func.id
+        for call in ast.walk(node)
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+    }
+
+
+def _route_path(node: ast.AsyncFunctionDef) -> str | None:
+    for decorator in node.decorator_list:
+        if (
+            isinstance(decorator, ast.Call)
+            and isinstance(decorator.func, ast.Attribute)
+            and decorator.args
+            and isinstance(decorator.args[0], ast.Constant)
+            and isinstance(decorator.args[0].value, str)
+        ):
+            return decorator.args[0].value
+    return None
+
+
 def test_the_reconcile_screen_guards_reads_and_writes_alike() -> None:
     """The detail GET refuses a kind it does not address; the approve/skip POSTs
     are reachable by id alone and must refuse it too. A screen that will not
@@ -85,10 +108,36 @@ def test_the_reconcile_screen_guards_reads_and_writes_alike() -> None:
 
     Since P2-036 the screen covers a SET of kinds rather than one, because the
     Shopify audit inherited the retiring CROSS MALL reconciliation's queue. The
-    guard therefore tests membership, but it still has to be on both paths."""
-    source = (APP_DIR / "ui" / "routes" / "reconcile.py").read_text(encoding="utf-8")
-    guards = source.count("run.run_type not in _SHOWN_HERE")
-    assert guards >= 2, "expected the guard on both the detail view and the diff actions"
+    guard therefore tests membership.
+
+    It used to count copies of the membership check and accept two, the detail
+    view and the diff actions, which is exactly how finalize, cancel and the CSV
+    export came to take any run id of any kind (D-12). Now the check lives once,
+    in `_shown_run`, and EVERY route with a run id in its path must go through
+    it, directly or through a helper that does."""
+    tree = ast.parse((APP_DIR / "ui" / "routes" / "reconcile.py").read_text(encoding="utf-8"))
+    functions = {
+        node.name: node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+    }
+    shown_run = ast.unparse(functions["_shown_run"])
+    assert "run.run_type not in _SHOWN_HERE" in shown_run
+
+    guarded = {name for name, node in functions.items() if "_shown_run" in _calls(node)}
+    routes = {
+        name: path
+        for name, node in functions.items()
+        if isinstance(node, ast.AsyncFunctionDef) and (path := _route_path(node))
+    }
+    with_run_id = {name: path for name, path in routes.items() if "{run_id}" in path}
+    assert len(with_run_id) >= 6, with_run_id  # detail, approve, skip, finalize, cancel, export
+    unguarded = [
+        f"{name} ({path})"
+        for name, path in sorted(with_run_id.items())
+        if not (_calls(functions[name]) & (guarded | {"_shown_run"}))
+    ]
+    assert not unguarded, f"these routes take a run id without checking its kind: {unguarded}"
 
 
 def test_the_audit_shares_the_reconcile_queue_and_the_stocktake_does_not() -> None:
