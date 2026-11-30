@@ -867,9 +867,9 @@ async def test_the_report_lists_every_pair_against_rms_and_writes_nothing(
         "マスタSKU",
         "商品管理番号",
         "SKU管理番号",
-        "当社の在庫数",
+        "システムの在庫数",
         "RMSの在庫数",
-        "差分(当社-RMS)",
+        "差分(システム-RMS)",
     ]
     assert header[10:] == ["セット商品", "同じ在庫のページ", "RMSの更新日時"]
     assert header == list(batch.COMPARISON_HEADER)
@@ -1065,9 +1065,9 @@ async def test_the_report_names_the_anklet_and_bracelet_pages_of_one_stock(
         ("031", "1401"): "",
     }
     pool = [("027", "1355"), ("027", "1357"), ("027c", "1307"), ("027c", "1308")]
-    assert {by_pair[pair][header.index("当社の在庫数")] for pair in pool} == {"5"}
-    assert by_pair[("030", "1400")][header.index("当社の在庫数")] == "5"
-    assert by_pair[("031", "1401")][header.index("当社の在庫数")] == "2"
+    assert {by_pair[pair][header.index("システムの在庫数")] for pair in pool} == {"5"}
+    assert by_pair[("030", "1400")][header.index("システムの在庫数")] == "5"
+    assert by_pair[("031", "1401")][header.index("システムの在庫数")] == "2"
     assert by_pair[("027", "1355")][header.index("セット商品")] == "はい"
     assert by_pair[("027", "1357")][header.index("セット商品")] == ""
     out = capsys.readouterr().out
@@ -1110,7 +1110,7 @@ async def test_the_report_names_the_component_a_set_is_refused_for(
     assert row[header.index("理由コード")] == "unknown_quantity"
     assert row[header.index("理由")] == "実数が未確定です。棚卸の記録がありません（該当 N23gold）"  # noqa: RUF001
     assert row[header.index("セット商品")] == "はい"
-    assert row[header.index("当社の在庫数")] == ""
+    assert row[header.index("システムの在庫数")] == ""
     assert row[header.index("判定")] == "見送り"
 
 

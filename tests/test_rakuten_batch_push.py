@@ -270,9 +270,9 @@ def test_identifiers_excel_would_rewrite_are_written_as_text() -> None:
 
 
 def test_the_difference_column_says_which_way_it_is_taken() -> None:
-    assert "差分(当社-RMS)" in batch.COMPARISON_HEADER
+    assert "差分(システム-RMS)" in batch.COMPARISON_HEADER
     row = batch.comparison_rows([_row(rms=_present(6))])[0]
-    assert row[batch.COMPARISON_HEADER.index("差分(当社-RMS)")] == 10 - 6
+    assert row[batch.COMPARISON_HEADER.index("差分(システム-RMS)")] == 10 - 6
 
 
 SHARED = batch.COMPARISON_HEADER.index(batch.SHARED_WITH)
@@ -286,9 +286,9 @@ def test_the_header_in_full() -> None:
         "マスタSKU",
         "商品管理番号",
         "SKU管理番号",
-        "当社の在庫数",
+        "システムの在庫数",
         "RMSの在庫数",
-        "差分(当社-RMS)",
+        "差分(システム-RMS)",
         "変化",
         "判定",
         "理由コード",
@@ -470,7 +470,7 @@ def test_the_component_follows_its_own_reason_among_several() -> None:
         reasons=[batch.HELD, NEGATIVE_QUANTITY],
     )
     assert row.reason_text() == (
-        "手動保留中のため書き込みません / 当社の在庫数がマイナスです（該当 N23silver）"  # noqa: RUF001
+        "手動保留中のため書き込みません / システムの在庫数がマイナスです（該当 N23silver）"  # noqa: RUF001
     )
 
 
