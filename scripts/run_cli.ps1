@@ -28,7 +28,7 @@ param(
 
 # 既定で参照のみ、--apply を付けたときだけ書き込むCLI。
 # マスタ行を新規作成するため、フラグなしの実行が安全側になるよう反転させてある。
-$APPLY_OPT_IN = @("sync_shopify_masters", "link_shared_stock", "create_rakuten_variant_masters", "relink_rakuten_mapping", "create_gift_sets", "pause_stock_push", "cancel_reconcile_runs", "split_shared_stock", "set_rakuten_pair_stock")
+$APPLY_OPT_IN = @("sync_shopify_masters", "link_shared_stock", "create_rakuten_variant_masters", "relink_rakuten_mapping", "create_gift_sets", "pause_stock_push", "cancel_reconcile_runs", "split_shared_stock", "set_rakuten_pair_stock", "register_shopify_webhooks")
 
 # 本番の店舗ページに在庫を書き込むCLI。--apply フラグは持たないが、既定の本実行が
 # そのまま公開在庫の書き換えになるため、-DryRun でも -Apply でもない実行を拒否する。
@@ -93,7 +93,12 @@ try {
         $env:SHOPIFY_SHOP_DOMAIN = ([regex]'shopify_shop_domain\s*=\s*"([^"]+)"').Match($tfvars).Groups[1].Value
         $env:SHOPIFY_ACCESS_TOKEN = (gcloud secrets versions access latest `
                 --secret=shopify-access-token --project=$PROJECT_ID).Trim()
-        Write-Host "  shop=$env:SHOPIFY_SHOP_DOMAIN token_len=$($env:SHOPIFY_ACCESS_TOKEN.Length)"
+        # 2026-12-02 以降のアプリ (Dev Dashboard) では、上の値はキーではなく Client ID。
+        # キーはアダプタが Client secret と引き換えに24時間ごとに受け取る。Client secret は
+        # shopify-webhook-secret に入っている (Webhook の署名の鍵と同じ値) ので、これも読む。
+        $env:SHOPIFY_WEBHOOK_SECRET = (gcloud secrets versions access latest `
+                --secret=shopify-webhook-secret --project=$PROJECT_ID).Trim()
+        Write-Host "  shop=$env:SHOPIFY_SHOP_DOMAIN token_len=$($env:SHOPIFY_ACCESS_TOKEN.Length) secret_len=$($env:SHOPIFY_WEBHOOK_SECRET.Length)"
     }
 
     if ($WithRakuten) {

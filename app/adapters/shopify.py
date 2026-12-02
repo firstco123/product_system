@@ -4,13 +4,18 @@ Phase 1-A scope:
 - `fetch_orders`: paginated GraphQL query against `orders` connection.
 - `verify_webhook`: HMAC-SHA256 of raw request body using webhook shared secret.
 - `push_inventory`: NOT IMPLEMENTED — lands in Phase 1-B.
+- Auth: a permanent `shpat_` token, or a Dev Dashboard app's Client ID that is
+  exchanged for a 24-hour token (see `_CLIENT_ID_PATTERN`).
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
+import re
+import time
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, ClassVar
@@ -200,6 +205,28 @@ query Catalogue($first: Int!, $cursor: String) {
 }
 """
 
+# Webhook subscriptions. In API 2025-04 the address is `uri` on both the object
+# and the input (`callbackUrl` is not in WebhookSubscriptionInput there);
+# checked against the live schema on 2026-12-02.
+_WEBHOOK_SUBSCRIPTIONS_QUERY = """
+query WebhookSubscriptions {
+  webhookSubscriptions(first: 100) {
+    nodes { id topic uri }
+  }
+}
+"""
+
+_WEBHOOK_SUBSCRIPTION_CREATE = """
+mutation WebhookSubscriptionCreate(
+  $topic: WebhookSubscriptionTopic!, $webhookSubscription: WebhookSubscriptionInput!
+) {
+  webhookSubscriptionCreate(topic: $topic, webhookSubscription: $webhookSubscription) {
+    webhookSubscription { id topic uri }
+    userErrors { field message }
+  }
+}
+"""
+
 _ON_HAND_QUERY = """
 query OnHand($itemId: ID!, $locId: ID!) {
   inventoryItem(id: $itemId) {
@@ -225,6 +252,45 @@ def _strip_gid(value: str | None) -> str:
     if "/" in s:
         return s.rsplit("/", 1)[-1]
     return s
+
+
+#: A Dev Dashboard app's Client ID: 32 lowercase hex characters.
+#:
+#: The app the system used from May was made in the Shopify admin, which gave a
+#: permanent `shpat_` token. The shop deleted that app on 2026-12-01, and an
+#: admin-made app can no longer be created, so its replacement (made in the Dev
+#: Dashboard on 12/02) has no permanent token to store. Its Client ID goes into
+#: SHOPIFY_ACCESS_TOKEN and its Client secret into SHOPIFY_WEBHOOK_SECRET — the
+#: Client secret is also the key that signs the app's webhooks, so that setting
+#: keeps its meaning. The adapter exchanges the pair for a token through the
+#: client credentials grant. The token lives 24 hours and comes with no refresh
+#: token: asking again is the renewal.
+#:
+#: Anything else (a `shpat_` token, a test placeholder) is still sent as is.
+_CLIENT_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
+
+#: Renew this long before Shopify's stated expiry, so that a token does not run
+#: out in the middle of a push.
+_TOKEN_RENEW_MARGIN_SECONDS = 600
+
+#: Process-wide, keyed by (shop, Client ID): the webhook route and the services
+#: build a fresh adapter per request, and a grant per request would add a round
+#: trip to every webhook. Values are (token, `time.monotonic()` deadline).
+_TOKEN_CACHE: dict[tuple[str, str], tuple[str, float]] = {}
+
+
+def clear_token_cache() -> None:
+    """Forget every granted token. For tests."""
+    _TOKEN_CACHE.clear()
+
+
+def _grant_error(resp: httpx.Response) -> str:
+    """Shopify's error code from a refused grant. Never the body as a whole."""
+    try:
+        body = resp.json()
+    except ValueError:
+        return ""
+    return str(body.get("error") or "")[:100] if isinstance(body, dict) else ""
 
 
 def _map_status(node: dict[str, Any]) -> NormalizedStatus:
@@ -258,8 +324,16 @@ class ShopifyAdapter(ChannelAdapter):
         if not shop_domain:
             raise ValueError("shop_domain is required")
         self._shop_domain = shop_domain
-        self._access_token = access_token
-        self._webhook_secret = webhook_secret
+        # Stripped because a value pasted from a Windows source carries a
+        # trailing CR (the Rakuten 401s of 2026-10), and no token, Client ID or
+        # HMAC key legitimately begins or ends with whitespace.
+        self._access_token = access_token.strip()
+        self._webhook_secret = webhook_secret.strip()
+        self._client_id = (
+            self._access_token if _CLIENT_ID_PATTERN.fullmatch(self._access_token) else ""
+        )
+        self._token_url = f"https://{shop_domain}/admin/oauth/access_token"
+        self._token_lock = asyncio.Lock()
         self._endpoint = f"https://{shop_domain}/admin/api/{api_version}/graphql.json"
         self._client = client
         self._owns_client = client is None
@@ -572,10 +646,7 @@ class ShopifyAdapter(ChannelAdapter):
         resp = await self._client.post(
             self._endpoint,
             json={"query": query, "variables": variables},
-            headers={
-                "X-Shopify-Access-Token": self._access_token,
-                "Content-Type": "application/json",
-            },
+            headers=await self._auth_headers(),
         )
         if resp.status_code >= 400:
             log.error(
@@ -583,11 +654,110 @@ class ShopifyAdapter(ChannelAdapter):
                 status=resp.status_code,
                 body_preview=resp.text[:500],
             )
+        if resp.status_code == 401:
+            # The retry then asks for a new token instead of resending this one.
+            self._forget_token()
         resp.raise_for_status()
         body: dict[str, Any] = resp.json()
         if body.get("errors"):
             raise RuntimeError(f"Shopify GraphQL errors: {body['errors']}")
         return body
+
+    # ---------- auth ----------
+
+    @property
+    def uses_client_credentials(self) -> bool:
+        """True when the configured value is a Client ID to exchange, not a token."""
+        return bool(self._client_id)
+
+    async def _auth_headers(self) -> dict[str, str]:
+        return {
+            "X-Shopify-Access-Token": await self._current_token(),
+            "Content-Type": "application/json",
+        }
+
+    async def _current_token(self) -> str:
+        if not self._client_id:
+            return self._access_token
+        key = (self._shop_domain, self._client_id)
+        async with self._token_lock:
+            cached = _TOKEN_CACHE.get(key)
+            if cached is not None and cached[1] > time.monotonic():
+                return cached[0]
+            token, expires_in = await self._request_token()
+            lifetime = max(expires_in - _TOKEN_RENEW_MARGIN_SECONDS, 60)
+            _TOKEN_CACHE[key] = (token, time.monotonic() + lifetime)
+            return token
+
+    def _forget_token(self) -> None:
+        if self._client_id:
+            _TOKEN_CACHE.pop((self._shop_domain, self._client_id), None)
+
+    async def _request_token(self) -> tuple[str, int]:
+        """The client credentials grant. Shopify allows it only for an app and
+        a store in the same organization, which is the client's own setup."""
+        if not self._webhook_secret:
+            raise RuntimeError(
+                "SHOPIFY_ACCESS_TOKEN holds a Client ID, but SHOPIFY_WEBHOOK_SECRET "
+                "(the app's Client secret) is empty; cannot request a Shopify token"
+            )
+        if self._client is None:
+            self._client = httpx.AsyncClient(timeout=30.0)
+            self._owns_client = True
+        resp = await self._client.post(
+            self._token_url,
+            data={
+                "grant_type": "client_credentials",
+                "client_id": self._client_id,
+                "client_secret": self._webhook_secret,
+            },
+            headers={"Accept": "application/json"},
+        )
+        if resp.status_code >= 400:
+            log.error(
+                "shopify.token_grant_failed", status=resp.status_code, error=_grant_error(resp)
+            )
+        resp.raise_for_status()
+        body: dict[str, Any] = resp.json()
+        token = str(body.get("access_token") or "")
+        if not token:
+            raise RuntimeError("Shopify token grant returned no access_token")
+        expires_in = int(body.get("expires_in") or 3600)
+        log.info("shopify.token_granted", expires_in=expires_in, scope=body.get("scope"))
+        return token, expires_in
+
+    # ---------- webhook subscriptions ----------
+
+    async def list_webhook_subscriptions(self) -> list[dict[str, str]]:
+        """This app's subscriptions: `id`, `topic` (e.g. ORDERS_CREATE), `uri`.
+
+        Subscriptions belong to the app that made them, so a deleted app takes
+        its own with it and a new app starts with none."""
+        body = await self._graphql(_WEBHOOK_SUBSCRIPTIONS_QUERY, {})
+        nodes = ((body.get("data") or {}).get("webhookSubscriptions") or {}).get("nodes") or []
+        return [
+            {
+                "id": str(n.get("id") or ""),
+                "topic": str(n.get("topic") or ""),
+                "uri": str(n.get("uri") or ""),
+            }
+            for n in nodes
+        ]
+
+    async def create_webhook_subscription(self, topic: str, uri: str) -> str:
+        """Subscribe this app to `topic` at `uri`; returns the new subscription id."""
+        body = await self._graphql(
+            _WEBHOOK_SUBSCRIPTION_CREATE,
+            {"topic": topic, "webhookSubscription": {"uri": uri, "format": "JSON"}},
+        )
+        result = (body.get("data") or {}).get("webhookSubscriptionCreate") or {}
+        user_errors = result.get("userErrors") or []
+        if user_errors:
+            raise RuntimeError(f"Shopify refused the {topic} subscription: {user_errors}")
+        sub_id = str((result.get("webhookSubscription") or {}).get("id") or "")
+        if not sub_id:
+            raise RuntimeError(f"Shopify returned no subscription id for {topic}")
+        return sub_id
 
     def verify_webhook(self, headers: dict[str, str], body: bytes) -> bool:
         received = self._header(headers, self.HEADER_HMAC)
@@ -636,11 +806,10 @@ class ShopifyAdapter(ChannelAdapter):
         resp = await self._client.post(
             self._endpoint,
             json=payload,
-            headers={
-                "X-Shopify-Access-Token": self._access_token,
-                "Content-Type": "application/json",
-            },
+            headers=await self._auth_headers(),
         )
+        if resp.status_code == 401:
+            self._forget_token()
         resp.raise_for_status()
         body: dict[str, Any] = resp.json()
         if body.get("errors"):
