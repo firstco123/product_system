@@ -59,10 +59,17 @@ def test_chunks_split_at_a_thousand_and_keep_order() -> None:
     assert chunks[1][-1] == ("p", "1202")
 
 
-def test_chunks_ask_in_the_stored_lowercase_form_and_only_once() -> None:
-    """RMS lowercases keys. 259 live SKU管理番号 carry an upper-case letter."""
-    chunks = bulk_get.chunks([("10111C", "gold-m-B50"), ("10111c", "gold-m-b50"), ("A", "B")])
-    assert chunks == [[("10111c", "gold-m-b50"), ("a", "b")]]
+def test_chunks_ask_in_the_exact_spelling_and_only_once() -> None:
+    """RMS keys are case-sensitive (12/14): gold-m-B43 exists, gold-m-b43 does
+    not. 259 live SKU管理番号 carry an upper-case letter."""
+    chunks = bulk_get.chunks(
+        [("10111c", "gold-m-B50"), ("10111c", "gold-m-b50"), ("10111c", "gold-m-B50"), ("A", "B")]
+    )
+    assert chunks == [[("10111c", "gold-m-B50"), ("10111c", "gold-m-b50"), ("A", "B")]]
+
+
+def test_rms_key_keeps_the_case() -> None:
+    assert bulk_get.rms_key("10087c", "gold-m-B43") == ("10087c", "gold-m-B43")
 
 
 def test_a_listed_pair_is_present_with_its_figure_and_time() -> None:
@@ -87,11 +94,16 @@ def test_a_pair_the_answer_leaves_out_is_missing() -> None:
     assert records[("10048", "9999")].quantity is None
 
 
-def test_the_answer_is_matched_lowercased() -> None:
-    """Asked as "gold-m-B50", stored and answered as "gold-m-b50"."""
-    answer = {"inventories": [_record("10111c", "gold-m-b50", 3)]}
-    records = bulk_get.read_answer(200, answer, [("10111C", "gold-m-B50")])
-    assert records[bulk_get.rms_key("10111C", "gold-m-B50")].quantity == 3
+def test_the_answer_is_matched_in_the_exact_spelling() -> None:
+    """Asked and answered as "gold-m-B50": present. A record under another
+    case is a different pair to RMS, so it is not this pair's figure."""
+    answer = {"inventories": [_record("10111c", "gold-m-B50", 3)]}
+    records = bulk_get.read_answer(200, answer, [("10111c", "gold-m-B50")])
+    assert records[("10111c", "gold-m-B50")].quantity == 3
+
+    other_case = {"inventories": [_record("10111c", "gold-m-b50", 3)]}
+    records = bulk_get.read_answer(200, other_case, [("10111c", "gold-m-B50")])
+    assert records[("10111c", "gold-m-B50")].record == bulk_get.MISSING
 
 
 @pytest.mark.parametrize("status", [0, 400, 401, 404, 429, 500, 503])

@@ -606,7 +606,7 @@ def test_the_bulk_get_path_is_a_read_only_post_and_the_same_url() -> None:
 
 
 class _Rms:
-    """bulk-get as RMS answers it: listed pairs only, keys stored lowercased."""
+    """bulk-get as RMS answers it: listed pairs only, keys matched as spelled."""
 
     def __init__(self, stock: dict[tuple[str, str], int], statuses: list[int] | None = None):
         self.stock = stock
@@ -639,20 +639,21 @@ async def _read(rms: _Rms, pairs: list[tuple[str, str]]) -> dict[Any, Any]:
         return await reader.read_stock(pairs)
 
 
-async def test_read_stock_posts_bulk_get_in_the_stored_form() -> None:
-    rms = _Rms({("10111c", "gold-m-b50"): 3})
-    records = await _read(rms, [("10111C", "gold-m-B50"), ("10111c", "nope")])
+async def test_read_stock_posts_bulk_get_in_the_exact_spelling() -> None:
+    """RMS keys are case-sensitive (12/14): asked as spelled, upper case kept."""
+    rms = _Rms({("10111c", "gold-m-B50"): 3})
+    records = await _read(rms, [("10111c", "gold-m-B50"), ("10111c", "nope")])
 
     assert [(r.method, r.url.path) for r in rms.requests] == [
         ("POST", "/es/2.0/inventories/bulk-get")
     ]
     assert json.loads(rms.requests[0].content) == {
         "inventories": [
-            {"manageNumber": "10111c", "variantId": "gold-m-b50"},
+            {"manageNumber": "10111c", "variantId": "gold-m-B50"},
             {"manageNumber": "10111c", "variantId": "nope"},
         ]
     }
-    assert records[("10111c", "gold-m-b50")].quantity == 3
+    assert records[("10111c", "gold-m-B50")].quantity == 3
     assert records[("10111c", "nope")].record == "missing"
 
 

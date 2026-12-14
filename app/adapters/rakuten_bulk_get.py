@@ -33,14 +33,22 @@ WHAT IS AND IS NOT KNOWN
     by mistake looks real for a day. The item API's SKU list is the proof that
     holds at any time (inspect_rakuten_inventory_api --pair).
 
-KEYS ARE SENT AND MATCHED LOWERCASED
+KEYS ARE SENT AND MATCHED EXACTLY AS THE MAPPING SPELLS THEM
 
-    RMS stores keys lowercased (「大文字は小文字に自動変換」, rakuten_bulk_upsert),
-    so the record for a mapping keyed "gold-m-B50" is "gold-m-b50". 259 of the
-    1,134 live SKU-level Rakuten mappings have an upper-case letter in their
-    SKU管理番号 (BigQuery, 11/28), and matching them case-sensitively would read
-    every one as missing. So the pairs are asked for in the stored form and the
-    answer is matched in it. No two of the 1,134 collide once lowercased.
+    RMS keys are case-sensitive and keep the case they were registered with.
+    Measured 2026-12-14 with variants.get: 10087c/gold-m-B43 answers 200 with a
+    stock figure, 10087c/gold-m-b43 answers 404 GE0014; 10094/N73gold and
+    10094/n73gold the same. Until then this reader lowercased every key, so the
+    259 live SKU管理番号 with an upper-case letter all read as "no record" (the
+    12/14 comparison: 259 no-record rows, every one of them an upper-case key,
+    and no upper-case key read as present). So pairs are now asked for, and the
+    answer matched, in the exact spelling.
+
+    Whether a WRITE (bulk-upsert) keeps the case is not measured: the spec's
+    「大文字は小文字に自動変換」 may mean an upper-case key is written to a
+    lowercased pair that does not exist. No upper-case pair has ever been
+    written (sync_attempts, 12/14). The batched push reads every pair back
+    after writing, so a write that lands elsewhere shows up as unchanged there.
 """
 
 from __future__ import annotations
@@ -65,8 +73,11 @@ Pair = tuple[str, str]
 
 
 def rms_key(manage_number: str, variant_id: str) -> Pair:
-    """The pair as RMS stores it, lowercased. Every lookup goes through this."""
-    return (manage_number.lower(), variant_id.lower())
+    """The pair as RMS stores it: exactly as spelled, case kept (see the module).
+
+    Every lookup goes through this.
+    """
+    return (manage_number, variant_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,9 +110,8 @@ def build_body(pairs: Sequence[Pair]) -> dict[str, Any]:
 def chunks(pairs: Sequence[Pair]) -> list[list[Pair]]:
     """Request-sized chunks of the distinct pairs, order kept, each as `rms_key`.
 
-    Sent lowercased, in the form RMS stores, so the read does not depend on
-    whether RMS also lowercases what it is asked for; and distinct in that form,
-    so one pair is never asked for twice.
+    Sent exactly as spelled, because RMS keys are case-sensitive; distinct in
+    that form, so one pair is never asked for twice.
     """
     unique = list(dict.fromkeys(rms_key(*pair) for pair in pairs))
     return [

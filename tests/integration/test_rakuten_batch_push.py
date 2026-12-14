@@ -50,10 +50,16 @@ UPSERT = "/es/2.0/inventories/bulk-upsert"
 
 
 class FakeRms:
-    """bulk-get and bulk-upsert as the spec describes them, and nothing else."""
+    """bulk-get and bulk-upsert as the spec describes them, and nothing else.
+
+    Keys are case-sensitive, as RMS reads them (measured 2026-12-14). With
+    `lowercase_writes`, an upsert stores under the lowercased key instead: the
+    unmeasured reading of the spec's 「大文字は小文字に自動変換」.
+    """
 
     def __init__(self, stock: dict[tuple[str, str], int] | None = None) -> None:
-        self.stock = {(m.lower(), v.lower()): q for (m, v), q in (stock or {}).items()}
+        self.stock = dict(stock or {})
+        self.lowercase_writes = False
         self.requests: list[tuple[str, str, int]] = []
         self.read_status = 200
         self.upsert_status = 204
@@ -72,14 +78,14 @@ class FakeRms:
                 )
             listed = [
                 {
-                    "manageNumber": r["manageNumber"].lower(),
-                    "variantId": r["variantId"].lower(),
-                    "quantity": self.stock[(r["manageNumber"].lower(), r["variantId"].lower())],
+                    "manageNumber": r["manageNumber"],
+                    "variantId": r["variantId"],
+                    "quantity": self.stock[(r["manageNumber"], r["variantId"])],
                     "created": "2023-08-08T19:00:41+09:00",
                     "updated": "2026-11-28T10:00:00+09:00",
                 }
                 for r in rows
-                if (r["manageNumber"].lower(), r["variantId"].lower()) in self.stock
+                if (r["manageNumber"], r["variantId"]) in self.stock
             ]
             return httpx.Response(200, json={"inventories": listed})
         if request.method == "POST" and request.url.path == UPSERT:
@@ -91,7 +97,10 @@ class FakeRms:
             if self.store_writes:
                 for r in rows:
                     assert r["mode"] == "ABSOLUTE"
-                    self.stock[(r["manageNumber"].lower(), r["variantId"].lower())] = r["quantity"]
+                    key = (r["manageNumber"], r["variantId"])
+                    if self.lowercase_writes:
+                        key = (key[0].lower(), key[1].lower())
+                    self.stock[key] = r["quantity"]
             if self.after_write is not None:
                 self.after_write()
             return httpx.Response(204)
@@ -370,19 +379,37 @@ async def test_the_attempts_are_committed_before_the_request_goes_out(
     assert seen == [(4, "pending")] * 4
 
 
-async def test_an_upper_case_key_is_read_and_written_as_rms_stores_it(
+async def test_an_upper_case_key_is_read_and_written_as_spelled(
     factory, rms, clients, notifier
 ) -> None:
-    """259 live SKU管理番号 carry an upper-case letter, and RMS stores every key
-    lowercased. Matched case-sensitively, each would read as having no record."""
+    """259 live SKU管理番号 carry an upper-case letter, and RMS keeps the case
+    (12/14). Asked for lowercased, as before 12/14, each read as no record."""
     await _master(factory, "B50goldM", stock=4, rakuten=[("10111c", "gold-m-B50")])
-    rms.stock[("10111c", "gold-m-b50")] = 1
+    rms.stock[("10111c", "gold-m-B50")] = 1
 
     outcome = await _batch(clients, factory, sku_codes=["B50goldM"])
 
     assert outcome.no_rms_record == 0
     assert outcome.succeeded == 1
-    assert rms.stock == {("10111c", "gold-m-b50"): 4}
+    assert rms.stock == {("10111c", "gold-m-B50"): 4}
+
+
+async def test_a_write_rms_stores_lowercased_fails_its_read_back(
+    factory, rms, clients, notifier
+) -> None:
+    """If an upsert lowercases the key, the real pair keeps its old figure and
+    the read-back says so, rather than the push counting it as written."""
+    await _master(factory, "B50goldM", stock=4, rakuten=[("10111c", "gold-m-B50")])
+    rms.stock[("10111c", "gold-m-B50")] = 1
+    rms.lowercase_writes = True
+
+    outcome = await _batch(clients, factory, sku_codes=["B50goldM"])
+
+    assert outcome.exit_code == cli.EXIT_PUSH_FAILED
+    assert outcome.succeeded == 0
+    assert rms.stock[("10111c", "gold-m-B50")] == 1
+    attempts = await _attempts(factory)
+    assert {a.error_code for a in attempts} == {"read_back_mismatch"}
 
 
 async def test_more_than_four_hundred_pairs_go_in_several_requests(

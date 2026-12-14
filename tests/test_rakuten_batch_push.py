@@ -169,7 +169,7 @@ def test_a_pair_the_reader_did_not_answer_is_not_written() -> None:
 
 def test_a_present_record_is_attached_and_the_pair_stays_writable() -> None:
     row = _row(variant="gold-m-B50", manage="10111c")
-    batch.apply_rms([row], {("10111c", "gold-m-b50"): _present(3)})
+    batch.apply_rms([row], {("10111c", "gold-m-B50"): _present(3)})
     assert row.writable
     assert row.rms == _present(3)
 
@@ -183,7 +183,7 @@ def test_a_page_level_row_is_never_writable() -> None:
 
 
 def test_two_masters_on_one_rms_pair_write_neither() -> None:
-    """RMS lowercases keys, so these two spellings are one SKU to Rakuten."""
+    """A write may lowercase keys (unmeasured), so both spellings are refused."""
     a = _row(manage="10048C", code="A")
     b = _row(manage="10048c", code="B")
     batch._mark_duplicates([a, b, _row(variant="1148")])

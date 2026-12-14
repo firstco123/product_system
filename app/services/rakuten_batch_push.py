@@ -351,15 +351,19 @@ async def plan_pairs(
 def _mark_duplicates(rows: Iterable[PairRow]) -> None:
     """A pair two masters claim has no single right figure, so neither is sent.
 
-    The mapping table is unique on the exact spelling, but RMS lowercases keys,
-    so "10048C/1149" and "10048c/1149" would be one SKU to Rakuten. None exist
-    today (11/28); this keeps one from being written twice in one request with
-    two different figures, where whichever came last would win.
+    The mapping table is unique on the exact spelling, and RMS reads keys
+    case-sensitively (measured 12/14, `rakuten_bulk_get`). But a write may
+    lowercase what it stores (「大文字は小文字に自動変換」, not measured), which
+    would make "10048C/1149" and "10048c/1149" one SKU to a write. So pairs are
+    compared case-folded here: two spellings of one pair are both refused
+    rather than written twice in one request with two different figures. None
+    exist today (11/28).
     """
     by_key: defaultdict[bulk_get.Pair, list[PairRow]] = defaultdict(list)
     for row in rows:
         if row.key is not None:
-            by_key[row.key].append(row)
+            manage_number, variant_id = row.key
+            by_key[(manage_number.casefold(), variant_id.casefold())].append(row)
     for same in by_key.values():
         if len(same) > 1:
             for row in same:

@@ -63,10 +63,12 @@ MAX_QUANTITY = 99_999
 #: 商品管理番号 / SKU管理番号 の上限。文字数ではなくバイト数。
 MAX_KEY_BYTES = 32
 
-#: Rakuten accepts only these in a key, and LOWERCASES what it stores:
-#: 「大文字は小文字に自動変換」. Two keys differing only by case are therefore
-#: the same key to Rakuten. Measured over the 15 October export: no key uses
-#: anything else, and no pair collides once lowercased.
+#: Rakuten accepts only these in a key. The spec says 「大文字は小文字に自動変換」,
+#: but RMS READS keys case-sensitively and keeps their registered case (measured
+#: 2026-12-14, `rakuten_bulk_get`): 10087c/gold-m-B43 exists, gold-m-b43 does
+#: not. Whether a write lowercases an upper-case key is NOT measured; no
+#: upper-case pair has been written yet. Measured over the 15 October export: no
+#: key uses anything else, and no pair collides once lowercased.
 KEY_CHARACTERS = re.compile(r"^[A-Za-z0-9_-]+$")
 
 MODE_ABSOLUTE = "ABSOLUTE"
