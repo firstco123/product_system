@@ -122,19 +122,19 @@ resource "google_cloud_scheduler_job" "bundle_push_hourly" {
   depends_on = [google_project_service.required]
 }
 
-# Batched Rakuten stock push (RK-SCHED, D19) — hourly at :30, 10:30-19:30 JST.
+# Batched Rakuten stock push (RK-SCHED, D19) — hourly at :30, all day.
 #
 # CREATED PAUSED. Switching it on rewrites the live Rakuten storefront every
-# hour, so it waits for the client to approve the change list in letter 2. The
+# hour, so it waited for the client to approve the change list in letter 2. The
 # switch-on is its own change: `paused = false` here, applied with -target
 # (README.md). A bare `gcloud scheduler jobs resume` would leave this saying
 # paused, and the next apply touching the job would pause it again.
 #
-# :30 keeps it clear of the :00 Shopify set push and the :20 rollup. The
-# 10:30-19:30 window sits inside the 9:00-20:00 range the client asked for on
-# 11/25, which was for the stocktake push to Shopify, not for Rakuten. Which
-# hours Rakuten is written is asked in letter 2 (D28); change the cron here if
-# the client chooses others.
+# :30 keeps it clear of the :00 Shopify push and the :20 rollup, and of the
+# nightly jobs (03:00 BigQuery export and 04:10 rollup repair, JST). It ran
+# 10:30-19:30 JST until the client chose all day, 0:30-23:30, in answer to
+# letter 2 (2026-12-16); 24 runs a day. Overnight writes can turn a page from
+# sold out to in stock at night, which the letter told them.
 #
 # The default 180-second attempt deadline, written out because the endpoint is
 # built around it: about 1,200 pairs are seven requests plus a 10-second wait
@@ -147,7 +147,7 @@ resource "google_cloud_scheduler_job" "bundle_push_hourly" {
 resource "google_cloud_scheduler_job" "rakuten_push_hourly" {
   name             = "product-system-rakuten-push-hourly"
   description      = "Hourly batched Rakuten stock push (created paused; switch-on is a separate step)."
-  schedule         = "30 1-10 * * *" # UTC; equivalent to 10:30-19:30 JST.
+  schedule         = "30 * * * *" # UTC; every hour at :30, so 0:30-23:30 JST.
   time_zone        = "Etc/UTC"
   region           = var.region
   paused           = true
@@ -156,6 +156,40 @@ resource "google_cloud_scheduler_job" "rakuten_push_hourly" {
   http_target {
     http_method = "POST"
     uri         = "${google_cloud_run_v2_service.app.uri}/internal/jobs/rakuten-push"
+    oidc_token {
+      service_account_email = google_service_account.app.email
+    }
+  }
+
+  depends_on = [google_project_service.required]
+}
+
+# Batched Shopify stock push — hourly at :00, every Shopify-mapped master.
+#
+# CREATED PAUSED, like the Rakuten job. It writes every ordinary master's
+# Shopify stock as well as the set parents', which `bundle_push_hourly` writes
+# today, so it replaces that job rather than running beside it: the old job sets
+# `on_hand` on the set pages and this one sets `available`, and both at :00
+# would rewrite each other's figure. The switch-on is one apply that sets
+# `paused = true` on bundle_push_hourly and `paused = false` here (README.md).
+# Agreed with the client for 2026-12-24 11:00 JST, with Rakuten from 10:30.
+#
+# The same 180-second deadline and no retry as the Rakuten job, for the same
+# reasons: the endpoint cuts every Shopify request off inside it (reads and
+# writes at 120 seconds, the read-back at 150), a failed run alerts, and the
+# next hour is the retry.
+resource "google_cloud_scheduler_job" "shopify_push_hourly" {
+  name             = "product-system-shopify-push-hourly"
+  description      = "Hourly batched Shopify stock push for every mapped master (created paused; switch-on is a separate step)."
+  schedule         = "0 * * * *" # UTC; every hour at :00, so all day in JST too.
+  time_zone        = "Etc/UTC"
+  region           = var.region
+  paused           = true
+  attempt_deadline = "180s"
+
+  http_target {
+    http_method = "POST"
+    uri         = "${google_cloud_run_v2_service.app.uri}/internal/jobs/shopify-push"
     oidc_token {
       service_account_email = google_service_account.app.email
     }

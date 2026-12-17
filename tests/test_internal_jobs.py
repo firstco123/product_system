@@ -378,3 +378,68 @@ def test_the_rakuten_push_is_mounted_behind_the_router_guard() -> None:
     from app.api.auth_internal import require_internal_caller
 
     assert any(d.dependency is require_internal_caller for d in internal_jobs.router.dependencies)
+
+
+# ---------- the scheduled Shopify push (12/24 go-live) ----------
+
+
+def _shopify_outcome(**fields):
+    from app.cli.push_shopify_stock import BatchOutcome
+
+    return BatchOutcome(**fields)
+
+
+async def test_the_shopify_push_runs_the_all_path(monkeypatch) -> None:
+    seen: dict[str, object] = {}
+
+    async def fake_batch(**kwargs):
+        seen.update(kwargs)
+        return _shopify_outcome(masters=650, rows=700, written=400, succeeded=400, requests=4)
+
+    monkeypatch.setattr(internal_jobs.push_shopify_stock, "run_batch", fake_batch)
+    result = await internal_jobs.trigger_shopify_push()
+
+    assert seen == {
+        "sku_codes": [],
+        "push_all": True,
+        "limit": None,
+        "dry_run": False,
+        "triggered_by": "cloud_scheduler",
+        "echo": None,
+        "send_budget": 120.0,
+        "finish_budget": 150.0,
+    }
+    assert result["status"] == "ok"
+    assert (result["written"], result["succeeded"], result["requests"]) == ("400", "400", "4")
+
+
+async def test_an_unconfirmed_shopify_write_is_a_500_and_an_alert(monkeypatch) -> None:
+    async def failed(**_kwargs):
+        return _shopify_outcome(exit_code=1, written=4, failed=1)
+
+    recorder = _Recorder()
+    monkeypatch.setattr(internal_jobs.push_shopify_stock, "run_batch", failed)
+    monkeypatch.setattr(internal_jobs, "get_slack_notifier", lambda: recorder)
+
+    with pytest.raises(HTTPException) as raised:
+        await internal_jobs.trigger_shopify_push()
+    assert raised.value.status_code == 500
+    assert len(recorder.sent) == 1
+
+
+async def test_a_shopify_push_that_finds_the_lock_taken_is_a_quiet_200(monkeypatch) -> None:
+    async def locked(**_kwargs):
+        return _shopify_outcome(skipped_locked=True)
+
+    recorder = _Recorder()
+    monkeypatch.setattr(internal_jobs.push_shopify_stock, "run_batch", locked)
+    monkeypatch.setattr(internal_jobs, "get_slack_notifier", lambda: recorder)
+
+    result = await internal_jobs.trigger_shopify_push()
+    assert result == {"status": "skipped", "reason": "another Shopify push is running"}
+    assert recorder.sent == []
+
+
+def test_the_shopify_push_is_mounted_behind_the_router_guard() -> None:
+    paths = {r.path for r in internal_jobs.router.routes}  # type: ignore[attr-defined]
+    assert "/internal/jobs/shopify-push" in paths

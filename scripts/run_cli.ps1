@@ -33,8 +33,9 @@ $APPLY_OPT_IN = @("sync_shopify_masters", "link_shared_stock", "create_rakuten_v
 # 本番の店舗ページに在庫を書き込むCLI。--apply フラグは持たないが、既定の本実行が
 # そのまま公開在庫の書き換えになるため、-DryRun でも -Apply でもない実行を拒否する。
 # $APPLY_OPT_IN と分けてあるのは、こちらには --apply を付けてはならないから。
-# push_rakuten_stock は楽天の商品ページ、push_bundle_availability はShopifyに書く。
-$CHANNEL_WRITE = @("push_rakuten_stock", "push_bundle_availability")
+# push_rakuten_stock は楽天の商品ページ、push_bundle_availability と push_shopify_stock は
+# Shopifyに書く。
+$CHANNEL_WRITE = @("push_rakuten_stock", "push_bundle_availability", "push_shopify_stock")
 
 $ErrorActionPreference = "Stop"
 

@@ -35,9 +35,11 @@ def test_the_rakuten_push_job_is_created_paused() -> None:
     assert _setting(_block("rakuten_push_hourly"), "paused") == "true"
 
 
-def test_the_rakuten_push_runs_hourly_at_half_past_from_1030_to_1930_jst() -> None:
+def test_the_rakuten_push_runs_hourly_at_half_past_all_day() -> None:
+    """All day, 0:30-23:30 JST, as the client chose in answer to letter 2
+    (2026-12-16); it was 10:30-19:30 until then."""
     block = _block("rakuten_push_hourly")
-    assert _setting(block, "schedule") == '"30 1-10 * * *"'
+    assert _setting(block, "schedule") == '"30 * * * *"'
     assert _setting(block, "time_zone") == '"Etc/UTC"'
 
 
@@ -63,3 +65,37 @@ def test_the_shopify_audit_stays_paused() -> None:
 def test_no_other_job_was_paused_by_this_change() -> None:
     for name in ("bq_export_daily", "rakuten_poll", "shopify_poll", "bundle_push_hourly"):
         assert _setting(_block(name), "paused") is None, name
+
+
+# ---------- the Shopify push (12/24 go-live) ----------
+
+
+def test_the_shopify_push_job_is_created_paused() -> None:
+    """It rewrites every Shopify product's stock hourly; the switch-on is its
+    own apply, together with pausing bundle_push_hourly."""
+    assert _setting(_block("shopify_push_hourly"), "paused") == "true"
+
+
+def test_the_shopify_push_runs_hourly_on_the_hour() -> None:
+    block = _block("shopify_push_hourly")
+    assert _setting(block, "schedule") == '"0 * * * *"'
+    assert _setting(block, "time_zone") == '"Etc/UTC"'
+
+
+def test_the_shopify_push_has_the_default_deadline_and_no_retry() -> None:
+    block = _block("shopify_push_hourly")
+    assert _setting(block, "attempt_deadline") == '"180s"'
+    assert "retry_config" not in block
+
+
+def test_the_shopify_push_targets_its_endpoint_with_the_apps_oidc_token() -> None:
+    block = _block("shopify_push_hourly")
+    assert "/internal/jobs/shopify-push" in block
+    assert 'http_method = "POST"' in block
+    assert "service_account_email = google_service_account.app.email" in block
+
+
+def test_the_set_push_stays_on_until_the_switch_on() -> None:
+    """Pausing it is part of the switch-on, not of creating the new job: until
+    then it is what writes the set pages."""
+    assert _setting(_block("bundle_push_hourly"), "paused") is None

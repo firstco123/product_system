@@ -254,9 +254,14 @@ SCHEDULED_JOBS: dict[str, tuple[str, bool, str]] = {
     "rollup_nightly_repair": ("10 19 * * *", False, "毎日4時10分の修復"),
     "bq_export_daily": ("0 18 * * *", False, "BigQuery エクスポート（毎日3時）"),  # noqa: RUF001
     "rakuten_push_hourly": (
-        "30 1-10 * * *",
+        "30 * * * *",
         True,
-        "楽天への在庫書き込み（毎日10時30分〜19時30分の毎時30分）は停止中",  # noqa: RUF001
+        "楽天への在庫書き込み（毎日0時30分〜23時30分の毎時30分）",  # noqa: RUF001
+    ),
+    "shopify_push_hourly": (
+        "0 * * * *",
+        True,
+        "Shopify へのすべての商品の在庫書き込み（毎時0分。",  # noqa: RUF001
     ),
     "shopify_audit_daily": (
         "0 21 * * *",

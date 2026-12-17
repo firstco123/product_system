@@ -288,6 +288,11 @@ async def _stock_sources(session: AsyncSession, master_ids: Sequence[int]) -> di
     }
 
 
+#: Public names for the batched Shopify push, which plans its rows the same way.
+master_info = _master_info
+stock_sources = _stock_sources
+
+
 def _validation_problem(row: PairRow) -> str | None:
     try:
         bulk_upsert.validate(row.inventory_row())
@@ -713,9 +718,11 @@ __all__ = [
     "comparison_rows",
     "comparison_summary",
     "finish_attempt",
+    "master_info",
     "pending_attempt",
     "plan_pairs",
     "read_back_verdict",
     "reason_counts",
     "shared_with",
+    "stock_sources",
 ]

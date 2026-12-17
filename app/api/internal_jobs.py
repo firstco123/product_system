@@ -20,6 +20,7 @@ from app.cli import (
     poll_channels,
     push_bundle_availability,
     push_rakuten_stock,
+    push_shopify_stock,
     rebuild_daily_metrics,
 )
 from app.logging import get_logger
@@ -328,6 +329,55 @@ async def trigger_rakuten_push() -> dict[str, str]:
         log.info("internal.rakuten_push.skipped")
         return {"status": "skipped", "reason": "another Rakuten push is running"}
     log.info("internal.rakuten_push.done", exit_code=0, **outcome.fields())
+    return {**result, **outcome.as_strings()}
+
+
+@router.post("/shopify-push")
+async def trigger_shopify_push() -> dict[str, str]:
+    """Scheduled batched Shopify stock push: `push_shopify_stock --all`.
+
+    Every live, stock-managed master mapped on Shopify, set parents and ordinary
+    masters alike, holds excluded, gated like the Rakuten push. Shopify is read
+    first, only the SKUs whose figure differs are written, `available` set with
+    compare-and-set, and Shopify is read again: each sync_attempt's status comes
+    from that read. It logs `shopify_push.done` with the counts.
+
+    Its scheduler job is created PAUSED (infra/terraform/scheduler.tf). It
+    replaces `bundle-push`, which sets `on_hand` for the set pages: the switch-on
+    pauses that job and resumes this one in the same apply, so the two never
+    rewrite each other's figure.
+
+    Answers inside Cloud Scheduler's 180-second deadline: the reads and writes
+    are cut off at 120 seconds and the read-back at 150, as for the Rakuten
+    push. Overlap is refused by an advisory lock; a run that finds it taken
+    returns 200 "skipped". A failed or unconfirmed write, Shopify unreadable, a
+    request rejected or cut off, an earlier run found interrupted, or Shopify
+    holding no stock for too many SKUs is a 500 and a Slack alert. A SKU whose
+    figure moved between the read and the write is left for the next run and is
+    not a failure.
+    """
+    outcomes: list[push_shopify_stock.BatchOutcome] = []
+
+    async def work() -> int:
+        outcome = await push_shopify_stock.run_batch(
+            sku_codes=[],
+            push_all=True,
+            limit=None,
+            dry_run=False,
+            triggered_by="cloud_scheduler",
+            echo=None,
+            send_budget=push_shopify_stock.SEND_BUDGET_SECONDS,
+            finish_budget=push_shopify_stock.FINISH_BUDGET_SECONDS,
+        )
+        outcomes.append(outcome)
+        return outcome.exit_code
+
+    result = await _run_job("shopify-push", work())
+    outcome = outcomes[0]
+    if outcome.skipped_locked:
+        log.info("internal.shopify_push.skipped")
+        return {"status": "skipped", "reason": "another Shopify push is running"}
+    log.info("internal.shopify_push.done", exit_code=0, **outcome.fields())
     return {**result, **outcome.as_strings()}
 
 

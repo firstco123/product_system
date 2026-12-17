@@ -46,9 +46,11 @@ for its URI, so `-target` on a job still reads the service, and a plain
 `terraform apply` can roll the live image back (D-8). Run these from the main
 checkout, which holds the local state and `terraform.tfvars`.
 
-Not between hh:29 and hh:31 inside 10:30-19:30 JST: the provider creates the
-Rakuten job and pauses it a moment later, and a :30 run must not land in that
-gap. The planned 09:30 is clear.
+Not between hh:29 and hh:31, nor between hh:59 and hh:01: the provider creates
+a new job and pauses it a moment later, and neither the Rakuten job's :30 run
+nor the Shopify job's :00 run may land in that gap. Both run every hour now
+(the Rakuten job all day since the client chose it on 2026-12-16), so aim for
+around hh:15 or hh:45.
 
 Quote every flag value that has a dot in it, as below. Windows PowerShell 5.1
 splits an unquoted `-out=rksched.tfplan` at the dot into `-out=rksched` and
@@ -106,3 +108,28 @@ Switching the Rakuten job on later is its own change, after the client
 approves: set `paused = false` on `rakuten_push_hourly` and apply it the same
 way. Resuming it with `gcloud scheduler jobs resume` alone leaves the config
 saying `paused = true`, and the next apply that touches the job pauses it again.
+
+## The Shopify push job (12/24 go-live)
+
+`shopify_push_hourly` writes every Shopify-mapped master's stock at :00
+(`/internal/jobs/shopify-push`, `app/cli/push_shopify_stock.py`). It is created
+paused, with the same targeted plan as above, adding
+`-target="google_cloud_scheduler_job.shopify_push_hourly"`. The plan may only
+create that job with `paused = true`, and change the Rakuten job's schedule to
+`30 * * * *` (all day) while it stays paused.
+
+It REPLACES `bundle_push_hourly`, which sets Shopify's `on_hand` on the set
+pages at :00; the new job sets `available` on the same pages. Never run both:
+the switch-on is one change that sets `paused = true` on `bundle_push_hourly`
+and `paused = false` on `shopify_push_hourly`, planned with both `-target`s and
+applied between hh:15 and hh:45. Check afterwards:
+
+```powershell
+gcloud scheduler jobs describe product-system-shopify-push-hourly --location=asia-northeast1 --project=inventory-496204 --format="value(state,schedule)"
+gcloud scheduler jobs describe product-system-bundle-push-hourly --location=asia-northeast1 --project=inventory-496204 --format="value(state)"
+```
+
+The first must read `ENABLED`, the second `PAUSED`. To go back, set them the
+other way round and apply again. Before the switch-on, reword the manual's
+sentence that ordinary products' Shopify stock is not written
+(`app/ui/templates/manual.html`, the appendix) and the texts that say the same.

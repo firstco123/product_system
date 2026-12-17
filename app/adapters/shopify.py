@@ -16,6 +16,7 @@ import hashlib
 import hmac
 import re
 import time
+from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, ClassVar
@@ -28,6 +29,7 @@ from tenacity import (
     wait_exponential,
 )
 
+from app.adapters import shopify_inventory_set as inventory_set
 from app.adapters.base import (
     ChannelAdapter,
     NormalizedOrder,
@@ -335,6 +337,7 @@ class ShopifyAdapter(ChannelAdapter):
         self._token_url = f"https://{shop_domain}/admin/oauth/access_token"
         self._token_lock = asyncio.Lock()
         self._endpoint = f"https://{shop_domain}/admin/api/{api_version}/graphql.json"
+        self._api_version = api_version
         self._client = client
         self._owns_client = client is None
         # Shopify GraphQL costs are calculated points; 50/s sustained is safe.
@@ -559,6 +562,47 @@ class ShopifyAdapter(ChannelAdapter):
             if not cursor:
                 break
         return out
+
+    async def fetch_push_levels(self) -> list[inventory_set.StockLevel]:
+        """Read-only: every variant's stock at the primary location, for the
+        batched push (`app.services.shopify_batch_push`).
+
+        Kept apart from `fetch_stock_levels`, whose rows the daily audit reads
+        unchanged: this one also carries the variant id, the titles, and the
+        variants with a blank SKU.
+        """
+        location_id = await self._resolve_location_id()
+        out: list[inventory_set.StockLevel] = []
+        cursor: str | None = None
+        while True:
+            body = await self._graphql(
+                inventory_set.PUSH_LEVELS_QUERY,
+                {"first": _LIST_PAGE_SIZE, "cursor": cursor, "locId": location_id},
+            )
+            conn = ((body.get("data") or {}).get("productVariants")) or {}
+            out.extend(inventory_set.parse_levels_page(conn.get("edges") or []))
+            info = conn.get("pageInfo") or {}
+            if not info.get("hasNextPage"):
+                break
+            cursor = info.get("endCursor")
+            if not cursor:
+                break
+        return out
+
+    async def set_available_quantities(
+        self, items: Sequence[inventory_set.AvailableSet]
+    ) -> inventory_set.SetResult:
+        """One inventorySetQuantities request: set `available`, compare-and-set.
+
+        Raises on a transport or GraphQL-level failure; a refusal of particular
+        items comes back as userErrors in the result (`inventory_set`).
+        """
+        location_id = await self._resolve_location_id()
+        query, variables = inventory_set.set_request(
+            items, location_id=location_id, api_version=self._api_version
+        )
+        body = await self._graphql(query, variables)
+        return inventory_set.parse_set_response(body)
 
     async def fetch_catalogue(self) -> list[dict[str, Any]]:
         """Read-only: every live variant with its 色/サイズ options (P2-034).
