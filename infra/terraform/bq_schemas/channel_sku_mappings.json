@@ -3,13 +3,13 @@
   { "name": "master_sku_id", "type": "INTEGER", "mode": "REQUIRED" },
   { "name": "channel", "type": "STRING", "mode": "REQUIRED" },
   { "name": "channel_sku", "type": "STRING", "mode": "REQUIRED" },
-  { "name": "channel_variant_key", "type": "STRING", "mode": "NULLABLE" },
   { "name": "channel_product_id", "type": "STRING", "mode": "NULLABLE" },
   { "name": "marketplace_id", "type": "STRING", "mode": "NULLABLE" },
   { "name": "fulfillment_type", "type": "STRING", "mode": "NULLABLE" },
   { "name": "is_active", "type": "BOOLEAN", "mode": "REQUIRED" },
   { "name": "created_at", "type": "TIMESTAMP", "mode": "REQUIRED" },
   { "name": "updated_at", "type": "TIMESTAMP", "mode": "REQUIRED" },
+  { "name": "channel_variant_key", "type": "STRING", "mode": "NULLABLE" },
   { "name": "push_excluded_at", "type": "TIMESTAMP", "mode": "NULLABLE" },
   { "name": "push_excluded_reason", "type": "STRING", "mode": "NULLABLE" }
 ]
