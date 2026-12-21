@@ -40,6 +40,9 @@ THE SCREENS THIS PATH ADDS
 * a pair two masters are mapped to is written for neither (`duplicate_pair`);
 * a row RMS would refuse (`rakuten_bulk_upsert.validate`) is refused here, so one
   bad row cannot take its 399 neighbours down with the request (`invalid_row`).
+* a pair the client excluded (`ChannelSkuMapping.push_excluded_at`) is skipped
+  by `push_safety.screen_targets` (`excluded_by_client`). It is never read from
+  RMS before a write, so it cannot count toward NO_RECORD_LIMIT.
 
 This module decides and records; it does not commit and makes no HTTP call. The
 CLI owns the transactions and the clients, because the writes must not sit
@@ -80,6 +83,7 @@ HELD = "held"
 PAGE_LEVEL_ROW = push_safety.PAGE_LEVEL_ROW
 COARSE_MASTER = push_safety.COARSE_MASTER
 DASH_PREFIXED_KEY = push_safety.DASH_PREFIXED_KEY
+EXCLUDED_BY_CLIENT = push_safety.EXCLUDED_BY_CLIENT
 UNKNOWN_QUANTITY = inventory.UNKNOWN_QUANTITY
 NEGATIVE_QUANTITY = inventory.NEGATIVE_QUANTITY
 DUPLICATE_PAIR = "duplicate_pair"
@@ -94,6 +98,7 @@ REASON_TEXT: dict[str, str] = {
     PAGE_LEVEL_ROW: "ページ単位の対応づけのため、書き込み先がありません",
     COARSE_MASTER: "1つのマスタが同じページの複数のSKUに対応づいています。マスタの分割が必要です",
     DASH_PREFIXED_KEY: "SKU管理番号が「-」で始まります。扱いが決まるまで書き込みません",
+    EXCLUDED_BY_CLIENT: push_safety.EXCLUDED_TEXT,
     UNKNOWN_QUANTITY: "実数が未確定です。棚卸の記録がありません",
     NEGATIVE_QUANTITY: "システムの在庫数がマイナスです",
     DUPLICATE_PAIR: "この組は複数のマスタに対応づいているため、どちらの数も書き込みません",
@@ -325,7 +330,8 @@ async def plan_pairs(
         found: list[tuple[str, str | None, str | None]] = [
             *((t.channel_sku, t.variant_key, None) for t in plan.screened.targets),
             *((r.channel_sku, r.variant_key, r.code) for r in plan.screened.blocked),
-            *((r.channel_sku, None, PAGE_LEVEL_ROW) for r in plan.screened.skipped),
+            # A page-level row (variant None) or a pair the client excluded.
+            *((r.channel_sku, r.variant_key, r.code) for r in plan.screened.skipped),
         ]
         for manage_number, variant_id, screen in found:
             rows.append(
@@ -689,6 +695,7 @@ __all__ = [
     "COMPARISON_HEADER",
     "DASH_PREFIXED_KEY",
     "DUPLICATE_PAIR",
+    "EXCLUDED_BY_CLIENT",
     "HELD",
     "INTERRUPTED",
     "INTERRUPTED_TEXT",

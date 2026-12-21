@@ -12,7 +12,13 @@ from __future__ import annotations
 import pytest
 
 from app.services.mapping import ChannelTarget
-from app.services.push_safety import COARSE_MASTER, PAGE_LEVEL_ROW, screen_targets
+from app.services.push_safety import (
+    COARSE_MASTER,
+    EXCLUDED_BY_CLIENT,
+    EXCLUDED_TEXT,
+    PAGE_LEVEL_ROW,
+    screen_targets,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -198,3 +204,40 @@ def test_a_coarse_page_is_reported_as_coarse_even_with_a_dash_key_on_it() -> Non
 def test_a_dash_key_on_shopify_is_not_screened() -> None:
     targets = [_t("-gold")]
     assert screen_targets(targets, channel="shopify").targets == targets
+
+
+# ---------- a mapping the client excluded (migration 0017) ----------
+
+
+def test_an_excluded_rakuten_pair_is_skipped_and_the_other_page_is_written() -> None:
+    """R39 on 2026-12-21: the 「c」 page is a 倉庫 page, the regular page is on sale."""
+    targets = [
+        _t("10065", None),
+        _t("10065", "1235"),
+        _t("10065c", None),
+        ChannelTarget(channel_sku="10065c", variant_key="1237", excluded=True),
+    ]
+    screened = screen_targets(targets, channel="rakuten")
+    assert screened.targets == [_t("10065", "1235")]
+    excluded = [r for r in screened.skipped if r.code == EXCLUDED_BY_CLIENT]
+    assert [(r.channel_sku, r.variant_key) for r in excluded] == [("10065c", "1237")]
+    assert EXCLUDED_TEXT in excluded[0].message
+    assert screened.blocked == []
+
+
+def test_an_excluded_shopify_sku_is_skipped_and_the_others_pass_untouched() -> None:
+    targets = [_t("B09goldbracelet"), ChannelTarget(channel_sku="B09goldanklet", excluded=True)]
+    screened = screen_targets(targets, channel="shopify")
+    assert screened.targets == [_t("B09goldbracelet")]
+    assert [(r.channel_sku, r.code) for r in screened.skipped] == [
+        ("B09goldanklet", EXCLUDED_BY_CLIENT)
+    ]
+
+
+def test_an_excluded_dash_key_is_reported_as_excluded_not_as_blocked() -> None:
+    """The client's decision is the operative one; the dash question is moot for it."""
+    targets = [ChannelTarget(channel_sku="10095", variant_key="-gold", excluded=True)]
+    screened = screen_targets(targets, channel="rakuten")
+    assert screened.targets == []
+    assert screened.blocked == []
+    assert [r.code for r in screened.skipped] == [EXCLUDED_BY_CLIENT]

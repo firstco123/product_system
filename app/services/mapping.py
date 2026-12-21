@@ -142,6 +142,11 @@ class ChannelTarget:
 
     channel_sku: str
     variant_key: str | None = None
+    #: The client asked for this mapping to be left out of automatic stock
+    #: writes (`ChannelSkuMapping.push_excluded_at`). It stays a target of
+    #: `channel_targets`, so every push can say it was skipped and why;
+    #: `push_safety.screen_targets` keeps it out of the writes.
+    excluded: bool = False
 
     @property
     def label(self) -> str:
@@ -171,7 +176,11 @@ async def channel_targets(
     two runs can be compared.
     """
     result = await session.execute(
-        select(ChannelSkuMapping.channel_sku, ChannelSkuMapping.channel_variant_key)
+        select(
+            ChannelSkuMapping.channel_sku,
+            ChannelSkuMapping.channel_variant_key,
+            ChannelSkuMapping.push_excluded_at,
+        )
         .where(
             ChannelSkuMapping.master_sku_id == master_sku_id,
             ChannelSkuMapping.channel == channel,
@@ -179,7 +188,10 @@ async def channel_targets(
         )
         .order_by(ChannelSkuMapping.channel_sku, ChannelSkuMapping.channel_variant_key)
     )
-    return [ChannelTarget(channel_sku=sku, variant_key=key) for sku, key in result.tuples().all()]
+    return [
+        ChannelTarget(channel_sku=sku, variant_key=key, excluded=excluded_at is not None)
+        for sku, key, excluded_at in result.tuples().all()
+    ]
 
 
 def _variant_key_steps(variant_key: str | None) -> list[Any]:

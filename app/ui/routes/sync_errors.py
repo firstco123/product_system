@@ -16,7 +16,12 @@ figure is exactly wrong for them (`retry_block`):
   After P2-041 that is the test's own failed write: retrying it would put our
   figure back on the pages the command has just restored.
 
-Both show why instead of the button, and a POST for one is refused.
+A row whose mapping the client has since excluded from automatic writes
+(`ChannelSkuMapping.push_excluded_at`, `exclude_channel_push`) is not retried
+either: 再実行 reaches `push_single` without passing `push_safety.screen_targets`,
+so it would write our figure to a page the client asked to leave alone.
+
+All three show why instead of the button, and a POST for one is refused.
 """
 
 from __future__ import annotations
@@ -27,13 +32,14 @@ from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import RedirectResponse, Response
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import __version__
 from app.config import Settings, get_settings
 from app.db import get_session
 from app.models import (
+    ChannelSkuMapping,
     MasterSku,
     SyncAttempt,
     SyncAttemptStatusEnum,
@@ -147,6 +153,11 @@ _NAMED_BY_HAND = (
     "技術担当が楽天の在庫数を指定して書き込んだ記録です。再実行するとシステムの在庫数で"
     "上書きしてしまうため、この画面からは再実行できません。技術担当にご連絡ください。"
 )
+_EXCLUDED = (
+    "この組(商品)は、ご指定により自動書き込みの対象外になっています。再実行すると"
+    "システムの在庫数を書き込んでしまうため、この画面からは再実行できません。"
+    "書き込みを再開する場合は技術担当にご連絡ください。"
+)
 _SET_BY_HAND_SINCE = (
     "この商品の楽天の在庫数は、その後に技術担当が指定して書き込んでいます。再実行すると"
     "システムの在庫数で上書きしてしまうため、この画面からは再実行できません。"
@@ -178,6 +189,59 @@ async def newest_named_by_hand(
     }
 
 
+#: (channel, channel_sku, variant_key) — the address a push row names.
+Address = tuple[str, str, str | None]
+
+
+def _address(channel: str | None, payload: Mapping[str, Any] | None) -> Address | None:
+    channel_sku = (payload or {}).get("channel_sku")
+    if not channel or not channel_sku:
+        return None
+    variant_key = (payload or {}).get("variant_key")
+    return (channel, str(channel_sku), str(variant_key) if variant_key else None)
+
+
+async def excluded_addresses(
+    session: AsyncSession, addresses: Iterable[Address | None]
+) -> set[Address]:
+    """Which of these addresses an active mapping excludes from automatic writes.
+
+    Matched on the exact spelling, as the push itself resolves them
+    (`mapping.channel_targets`).
+    """
+    wanted = sorted({a for a in addresses if a is not None}, key=repr)
+    if not wanted:
+        return set()
+    keyed = [(c, s, v) for c, s, v in wanted if v is not None]
+    plain = [(c, s) for c, s, v in wanted if v is None]
+    clauses: list[ColumnElement[bool]] = []
+    if keyed:
+        clauses.append(
+            tuple_(
+                ChannelSkuMapping.channel,
+                ChannelSkuMapping.channel_sku,
+                ChannelSkuMapping.channel_variant_key,
+            ).in_(keyed)
+        )
+    if plain:
+        clauses.append(
+            tuple_(ChannelSkuMapping.channel, ChannelSkuMapping.channel_sku).in_(plain)
+            & ChannelSkuMapping.channel_variant_key.is_(None)
+        )
+    result = await session.execute(
+        select(
+            ChannelSkuMapping.channel,
+            ChannelSkuMapping.channel_sku,
+            ChannelSkuMapping.channel_variant_key,
+        ).where(
+            ChannelSkuMapping.is_active.is_(True),
+            ChannelSkuMapping.push_excluded_at.is_not(None),
+            or_(*clauses),
+        )
+    )
+    return {(c, s, v) for c, s, v in result.tuples().all()}
+
+
 def retry_block(
     *,
     attempt_id: int,
@@ -185,12 +249,15 @@ def retry_block(
     master_sku_id: int | None,
     payload: Mapping[str, Any] | None,
     newest_by_hand: Mapping[tuple[str, int], int],
+    excluded: Iterable[Address] = (),
 ) -> str | None:
     """Why 再実行 must not run for this row, or None when it may.
 
     `newest_by_hand` is `newest_named_by_hand` for the row's master. A retry
     pushes our ledger's figure, so it is wrong for a figure named by hand, and
     wrong for an older failed push the named figures have since replaced.
+    `excluded` is `excluded_addresses` for the row: a mapping the client has
+    excluded from automatic writes is not written by a retry either.
     """
     if figure_named_by_hand(payload):
         return _NAMED_BY_HAND
@@ -198,6 +265,9 @@ def retry_block(
         newest = newest_by_hand.get((channel, master_sku_id))
         if newest is not None and newest > attempt_id:
             return _SET_BY_HAND_SINCE
+    address = _address(channel, payload)
+    if address is not None and address in set(excluded):
+        return _EXCLUDED
     return None
 
 
@@ -254,6 +324,14 @@ async def sync_errors_list(
             if r["status"] == SyncAttemptStatusEnum.FAILED.value and r["master_sku_id"] is not None
         ),
     )
+    excluded = await excluded_addresses(
+        session,
+        (
+            _address(r["channel"], r["payload"])
+            for r in rows
+            if r["status"] == SyncAttemptStatusEnum.FAILED.value
+        ),
+    )
     items = []
     for r in rows:
         block = retry_block(
@@ -262,6 +340,7 @@ async def sync_errors_list(
             master_sku_id=r["master_sku_id"],
             payload=r["payload"],
             newest_by_hand=newest_by_hand,
+            excluded=excluded,
         )
         items.append(
             {
@@ -367,6 +446,8 @@ async def sync_errors_retry(
         )
         # Before any adapter exists: the button is hidden for these rows, and
         # this refuses a POST that does not go through the page.
+        address = _address(channel, attempt.payload)
+        is_excluded = address in await excluded_addresses(session, [address])
         block = retry_block(
             attempt_id=attempt.id,
             channel=channel,
@@ -376,6 +457,8 @@ async def sync_errors_retry(
                 session, [master_sku_id] if master_sku_id is not None else []
             ),
         )
+    if is_excluded:
+        return RedirectResponse(url="/admin/sync-errors?flash=excluded", status_code=303)
     if block is not None:
         return RedirectResponse(url="/admin/sync-errors?flash=namedbyhand", status_code=303)
     if not retryable or channel is None or master_sku_id is None or channel_sku is None:
@@ -435,6 +518,13 @@ def _flash(token: str | None, detail: str | None = None) -> dict[str, str] | Non
             (
                 "この記録は再実行できません。楽天の在庫数を技術担当が指定して書き込んでおり、"
                 "再実行するとシステムの在庫数で上書きしてしまうためです。技術担当にご連絡ください。"
+            ),
+        ),
+        "excluded": (
+            "error",
+            (
+                "この記録は再実行できません。この組(商品)は、ご指定により自動書き込みの"
+                "対象外になっているためです。書き込みを再開する場合は技術担当にご連絡ください。"
             ),
         ),
         "nocreds": ("error", "チャネルの認証情報が未設定のため再実行できません。"),

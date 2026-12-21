@@ -40,6 +40,7 @@ from app.models import (
     SyncAttempt,
 )
 from app.models.enums import NonInventoryKindEnum
+from app.services import push_safety
 from app.services import rakuten_batch_push as batch
 from app.services.inventory import InventoryService
 
@@ -1183,3 +1184,117 @@ async def test_the_report_names_every_component_a_set_waits_on_in_code_order(
         "N23gold",
         ("N23gold", "N32gold"),
     )
+
+
+# ---------- a pair the client excluded (migration 0017) ----------
+
+
+async def _exclude(factory, page: str, key: str) -> None:
+    async with factory() as session, session.begin():
+        mapping = (
+            await session.execute(
+                select(ChannelSkuMapping).where(
+                    ChannelSkuMapping.channel == "rakuten",
+                    ChannelSkuMapping.channel_sku == page,
+                    ChannelSkuMapping.channel_variant_key == key,
+                )
+            )
+        ).scalar_one()
+        mapping.push_excluded_at = datetime(2026, 12, 21, 15, 0, tzinfo=UTC)
+        mapping.push_excluded_reason = "倉庫のまま・楽天在庫数は変更せず自動書き込み対象外"
+
+
+async def test_an_excluded_pair_is_never_read_or_written_and_its_other_page_is(
+    factory, rms, clients, notifier
+) -> None:
+    """R39 US6 gold (2026-12-21): the 「c」 page is a 倉庫 page, the regular page sells."""
+    await _master(factory, "R39us6gold", stock=64, rakuten=[("10065", "1235"), ("10065c", "1237")])
+    await _exclude(factory, "10065c", "1237")
+    rms.stock.update({("10065", "1235"): 9, ("10065c", "1237"): 9})
+
+    outcome = await _batch(clients, factory, sku_codes=["R39us6gold"])
+
+    assert outcome.exit_code == cli.EXIT_OK
+    assert rms.paths() == [("bulk-get", 1), ("bulk-upsert", 1), ("bulk-get", 1)]
+    assert rms.stock == {("10065", "1235"): 64, ("10065c", "1237"): 9}
+    assert outcome.reasons == {batch.EXCLUDED_BY_CLIENT: 1}
+    attempts = await _attempts(factory)
+    assert [(a.payload["channel_sku"], a.status) for a in attempts] == [("10065", "succeeded")]
+
+
+async def test_excluded_pairs_rms_has_no_record_for_do_not_fail_the_run(
+    factory, rms, clients, notifier
+) -> None:
+    """They are never read, so they cannot count toward NO_RECORD_LIMIT."""
+    pairs = [("r65", f"r65-g-us{n}") for n in range(cli.NO_RECORD_LIMIT + 2)]
+    await _master(factory, "R65gold", stock=56, rakuten=[*pairs, ("10001", "1")])
+    for page, key in pairs:
+        await _exclude(factory, page, key)
+    rms.stock.update({("10001", "1"): 0})
+
+    outcome = await _batch(clients, factory, sku_codes=["R65gold"])
+
+    assert outcome.exit_code == cli.EXIT_OK
+    assert outcome.no_rms_record == 0
+    assert rms.stock == {("10001", "1"): 56}
+
+
+async def test_a_master_whose_every_pair_is_excluded_writes_nothing_and_does_not_fail(
+    factory, rms, clients, notifier
+) -> None:
+    await _master(factory, "P17gold", stock=85, rakuten=[("10109", "gold-P17")])
+    await _exclude(factory, "10109", "gold-P17")
+    rms.stock.update({("10109", "gold-P17"): 0})
+
+    outcome = await _batch(clients, factory, sku_codes=["P17gold"])
+
+    assert outcome.exit_code == cli.EXIT_OK
+    assert rms.requests == []
+    assert rms.stock == {("10109", "gold-P17"): 0}
+    assert await _attempts(factory) == []
+    assert notifier.sent == []
+
+
+async def test_the_scheduled_all_run_skips_an_excluded_pair(
+    factory, rms, clients, notifier
+) -> None:
+    await _master(factory, "N64silver", stock=9, rakuten=[("10066", "1239"), ("10066c", "1242")])
+    await _exclude(factory, "10066", "1239")
+    rms.stock.update({("10066", "1239"): 0, ("10066c", "1242"): 0})
+
+    outcome = await _batch(clients, factory, push_all=True)
+
+    assert outcome.exit_code == cli.EXIT_OK
+    assert rms.stock == {("10066", "1239"): 0, ("10066c", "1242"): 9}
+
+
+async def test_the_report_shows_an_excluded_pair_as_skipped_with_the_clients_words(
+    factory, rms, clients, tmp_path: Path
+) -> None:
+    await _master(
+        factory, "R42goldus7", stock=97, rakuten=[("10069", "10069-g-7"), ("10069c", "1259")]
+    )
+    await _exclude(factory, "10069c", "1259")
+    rms.stock.update({("10069", "10069-g-7"): 18, ("10069c", "1259"): 0})
+    target = tmp_path / "compare.csv"
+    reader, _ = clients
+
+    code = await cli.run_compare(
+        sku_codes=["R42goldus7"],
+        push_all=False,
+        limit=None,
+        csv_path=target,
+        session_factory=factory,
+        reader=reader,
+    )
+
+    assert code == cli.EXIT_OK
+    rows = list(csv.reader(io.StringIO(target.read_text(encoding="utf-8-sig"))))[1:]
+    by_page = {r[1].strip('="'): r for r in rows}
+    assert by_page["10069c"][4] == "0"  # RMS's figure is still shown
+    assert by_page["10069c"][7:10] == [
+        "見送り",
+        batch.EXCLUDED_BY_CLIENT,
+        push_safety.EXCLUDED_TEXT,
+    ]
+    assert by_page["10069"][7] == "書き込み"

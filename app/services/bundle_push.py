@@ -24,7 +24,7 @@ from app.notifications.slack import SlackNotifier
 from app.services.inventory import InventoryService, PushQuantity
 from app.services.inventory_push import InventoryPushService, PushRequest
 from app.services.mapping import channel_targets
-from app.services.push_safety import Screened, screen_targets
+from app.services.push_safety import EXCLUDED_BY_CLIENT, Screened, screen_targets
 from app.services.sku_scope import SCHEDULED_PUSH_ORDINARY_SKUS, auto_push_conditions
 
 log = get_logger(__name__)
@@ -209,6 +209,15 @@ class BundlePushService:
                 message=refusal.message,
             )
         for refusal in plan.screened.skipped:
+            if refusal.code == EXCLUDED_BY_CLIENT:
+                log.info(
+                    "bundle_push.skip_excluded",
+                    bundle_master_sku_id=plan.master_sku_id,
+                    channel=channel,
+                    channel_sku=refusal.channel_sku,
+                    variant_key=refusal.variant_key,
+                )
+                continue
             log.debug(
                 "bundle_push.skip_page_level",
                 bundle_master_sku_id=plan.master_sku_id,

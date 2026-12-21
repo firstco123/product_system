@@ -55,6 +55,20 @@ A SKU管理番号 STARTING WITH "-" IS HELD BACK UNTIL IT IS DECIDED
     page-level rows whose 商品管理番号 starts with "-" were never written: a
     page-level row is skipped whatever its key.
 
+A MAPPING THE CLIENT EXCLUDED IS NOT WRITTEN, ON ANY CHANNEL
+
+    `ChannelSkuMapping.push_excluded_at` (migration 0017) marks one Rakuten pair
+    or one Shopify SKU the client asked to keep out of the automatic writes:
+    quality-control items, pages still being built, 「倉庫」 pages (2026-12-21,
+    84 pairs). It is per mapping because 17 of those masters have only one of
+    their two pages excluded. The row stays active, so orders still resolve and
+    deduct; it is skipped here with EXCLUDED_BY_CLIENT on every channel, which
+    is what keeps it out of both Rakuten write paths, the Shopify push, the set
+    push and the scheduled jobs, since they all plan through this function. Only
+    `set_rakuten_pair_stock`, which writes figures an operator names, and the
+    同期エラー screen's 再実行 (refused there, `sync_errors.retry_block`) reach
+    `push_single` without passing it.
+
 Screening is a pure function over the target list so that a dry run and a real
 push reach the same verdict. A gate that only engages on the real push is a gate
 the operator cannot preview, which is how the thing it prevents gets discovered
@@ -77,6 +91,10 @@ RAKUTEN = "rakuten"
 PAGE_LEVEL_ROW = "page_level_row"
 COARSE_MASTER = "coarse_master"
 DASH_PREFIXED_KEY = "dash_prefixed_key"
+EXCLUDED_BY_CLIENT = "excluded_by_client"
+
+#: The client's own words for an excluded mapping, in every report that names one.
+EXCLUDED_TEXT = "ご指定により、自動書き込みの対象外です"
 
 #: Re-exported so screening has one import surface, even though these two are
 #: decided in `inventory` rather than here. They cannot live in this module:
@@ -181,16 +199,29 @@ def _dash_key_refusal(channel_sku: str, key: str) -> Refusal:
     )
 
 
+def _excluded_refusal(target: ChannelTarget) -> Refusal:
+    return Refusal(
+        channel_sku=target.channel_sku,
+        variant_key=target.variant_key,
+        code=EXCLUDED_BY_CLIENT,
+        message=f"{target.label} は、{EXCLUDED_TEXT}。",
+    )
+
+
 def screen_targets(targets: Sequence[ChannelTarget], *, channel: str) -> Screened:
     """Split a master's targets into what to write, what to skip, and what to stop on.
 
-    Only Rakuten is screened. On every other channel `channel_sku` is already
-    the sellable unit, so each target is its own address and there is nothing to
+    A mapping the client excluded is skipped on every channel. Beyond that only
+    Rakuten is screened. On every other channel `channel_sku` is already the
+    sellable unit, so each target is its own address and there is nothing to
     disambiguate — passing those through untouched keeps this out of the Shopify
     path it has no business being in.
     """
     if channel != RAKUTEN:
-        return Screened(targets=list(targets))
+        return Screened(
+            targets=[t for t in targets if not t.excluded],
+            skipped=[_excluded_refusal(t) for t in targets if t.excluded],
+        )
 
     by_page: dict[str, list[ChannelTarget]] = defaultdict(list)
     for target in targets:
@@ -208,7 +239,9 @@ def screen_targets(targets: Sequence[ChannelTarget], *, channel: str) -> Screene
             screened.blocked.extend(_coarse_master_refusals(channel_sku, keys))
             continue
         for row in variants:
-            if row.variant_key is not None and row.variant_key.startswith("-"):
+            if row.excluded:
+                screened.skipped.append(_excluded_refusal(row))
+            elif row.variant_key is not None and row.variant_key.startswith("-"):
                 screened.blocked.append(_dash_key_refusal(channel_sku, row.variant_key))
             else:
                 screened.targets.append(row)
@@ -218,6 +251,8 @@ def screen_targets(targets: Sequence[ChannelTarget], *, channel: str) -> Screene
 __all__ = [
     "COARSE_MASTER",
     "DASH_PREFIXED_KEY",
+    "EXCLUDED_BY_CLIENT",
+    "EXCLUDED_TEXT",
     "NEGATIVE_QUANTITY",
     "PAGE_LEVEL_ROW",
     "RAKUTEN",

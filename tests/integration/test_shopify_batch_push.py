@@ -471,3 +471,71 @@ async def test_the_comparison_report_lists_every_row_and_writes_nothing(
     assert shop.sets == []
     async with factory() as session:
         assert await session.scalar(select(func.count()).select_from(SyncAttempt)) == 0
+
+
+# ---------- a SKU the client excluded (migration 0017) ----------
+
+
+async def _exclude(factory, sku: str) -> None:
+    async with factory() as session, session.begin():
+        mapping = (
+            await session.execute(
+                select(ChannelSkuMapping).where(
+                    ChannelSkuMapping.channel == "shopify", ChannelSkuMapping.channel_sku == sku
+                )
+            )
+        ).scalar_one()
+        mapping.push_excluded_at = datetime(2026, 12, 21, 15, 0, tzinfo=UTC)
+        mapping.push_excluded_reason = "品質管理のため停止"
+
+
+async def test_an_excluded_sku_is_not_written_and_is_reported_as_excluded(
+    factory, shop: FakeShopify, notifier: _Notifier, tmp_path: Path
+) -> None:
+    await _master(factory, "B09goldbracelet", stock=149, shopify=["B09goldbracelet"])
+    await _master(factory, "OK", stock=7, shopify=["OK-sku"])
+    await _exclude(factory, "B09goldbracelet")
+    shop.add("B09goldbracelet", 0)
+    shop.add("OK-sku", 1)
+
+    outcome = await _run(factory, shop)
+
+    assert outcome.exit_code == cli.EXIT_OK
+    assert [s.quantity for sent in shop.sets for s in sent] == [7]
+    assert shop.available("B09goldbracelet") == 0
+    assert outcome.reasons == {batch.EXCLUDED_BY_CLIENT: 1}
+
+    target = tmp_path / "compare.csv"
+    code = await cli.run_compare(
+        sku_codes=[],
+        push_all=True,
+        limit=None,
+        csv_path=target,
+        session_factory=factory,
+        shopify=shop,
+        echo=None,
+    )
+    assert code == cli.EXIT_OK
+    rows = list(csv.reader(io.StringIO(target.read_text(encoding="utf-8-sig"))))
+    excluded = next(r for r in rows[1:] if r[0] == "B09goldbracelet")
+    assert excluded[7:10] == [
+        batch.WOULD_SKIP,
+        batch.EXCLUDED_BY_CLIENT,
+        "ご指定により、自動書き込みの対象外です",
+    ]
+
+
+async def test_excluded_skus_missing_from_shopify_do_not_fail_the_run(
+    factory, shop: FakeShopify, notifier: _Notifier
+) -> None:
+    for n in range(cli.NOT_FOUND_LIMIT + 2):
+        await _master(factory, f"GONE{n}", stock=4, shopify=[f"GONE{n}-sku"])
+        await _exclude(factory, f"GONE{n}-sku")
+    await _master(factory, "OK", stock=7, shopify=["OK-sku"])
+    shop.add("OK-sku", 1)
+
+    outcome = await _run(factory, shop)
+
+    assert outcome.exit_code == cli.EXIT_OK
+    assert outcome.not_in_shopify == 0
+    assert shop.available("OK-sku") == 7

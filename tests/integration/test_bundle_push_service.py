@@ -701,3 +701,26 @@ async def test_a_listed_master_nobody_has_counted_is_still_refused(db_session) -
     assert fake.calls == []
     quantity = await InventoryService(db_session).get_pushable_quantity(master.id)
     assert (quantity.trusted, quantity.reason) == (False, UNKNOWN_QUANTITY)
+
+
+# --- 対応づけ単位の除外 (migration 0017) ---------------------------------------
+
+
+async def test_the_set_push_skips_a_shopify_sku_the_client_excluded(db_session) -> None:
+    """Unlike a hold, an exclusion is on the mapping: even a named push skips it."""
+    parent, _ = await _bundle(db_session, "N21gold", [("N23gold", 27)], shopify_sku="N21gold")
+    mapping = (
+        await db_session.execute(
+            select(ChannelSkuMapping).where(ChannelSkuMapping.master_sku_id == parent.id)
+        )
+    ).scalar_one()
+    mapping.push_excluded_at = datetime(2026, 12, 21, 15, 0, tzinfo=UTC)
+    await db_session.flush()
+
+    fake = _FakeAdapter()
+    attempts = await BundlePushService(db_session).push_bundles(
+        fake, [parent.id], triggered_by="test"
+    )
+
+    assert fake.calls == []
+    assert attempts == []

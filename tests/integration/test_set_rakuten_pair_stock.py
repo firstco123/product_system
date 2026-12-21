@@ -1117,3 +1117,30 @@ async def test_every_refusal_stops_every_write(
     assert "PUT" not in fake.methods
     assert await _attempts(factory) == []
     assert await _ledger(factory) == before
+
+
+async def test_an_excluded_pair_is_still_written_and_the_exclusion_is_shown(
+    factory: Factory, capsys: pytest.CaptureFixture[str], built: list[str]
+) -> None:
+    """How the client's 「0に設定 → 停止」 pairs are set to 0 (2026-12-21): the
+    exclusion stops our ledger's figure, not a figure the operator names."""
+    world = await _world(factory)
+    await _the_test_wrote(factory, world)
+    async with factory() as session, session.begin():
+        await session.execute(
+            update(ChannelSkuMapping)
+            .where(
+                ChannelSkuMapping.channel_sku == "10048",
+                ChannelSkuMapping.channel_variant_key == "1147",
+            )
+            .values(push_excluded_at=datetime.now(UTC), push_excluded_reason="pytest")
+        )
+    fake = FakeRms(AFTER_THE_TEST)
+
+    code = await _run(factory, fake, expects=EXPECTS, apply=True)
+
+    pairs, summary = command_output(capsys.readouterr().out)
+    assert code == cli.EXIT_OK, summary
+    assert summary["result"] == "written"
+    assert [p["excluded"] for p in pairs] == [True, False, False, False]
+    assert ("10048", "1147", {"mode": "ABSOLUTE", "quantity": 3}) in fake.writes

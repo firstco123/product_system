@@ -31,6 +31,11 @@ stays because a future relink can reintroduce the shape.
 What DOES refuse today is the quantity gate: a master nobody has counted, or one
 sitting negative, is not written at all. `_print_plan` shows those as 見送り.
 
+A pair the client excluded (`exclude_channel_push`, 2026-12-21) is skipped on
+both write paths and shown as 見送り with 「ご指定により、自動書き込みの対象外です」;
+the master's other pages are still written. Only `set_rakuten_pair_stock` writes
+an excluded pair, and only with a figure the operator names.
+
 A HELD MASTER IS REFUSED BY NAME TOO (s8)
 
 `--all` never selected a master on a manual hold (`stock_push_paused_at`), but
@@ -315,7 +320,11 @@ def _print_plan(plans: list[PushPlan], *, labels: dict[int, str]) -> tuple[int, 
             blocked += 1
         blocked_codes.update(refusal.code for refusal in plan.screened.blocked)
         for refusal in plan.screened.skipped:
-            print(f"  対象外    {label:<16} {refusal.channel_sku} はページ単位の行です")
+            if refusal.code == push_safety.EXCLUDED_BY_CLIENT:
+                pair = f"{refusal.channel_sku}/{refusal.variant_key}"
+                print(f"  見送り    {label:<16} {pair:<28} {push_safety.EXCLUDED_TEXT}")
+            else:
+                print(f"  対象外    {label:<16} {refusal.channel_sku} はページ単位の行です")
     print(f"\n  書き込み {writes}件 / 見送り {refused}マスタ / 中止 {blocked}ページ")
     if refused:
         print("  見送りは実数が未確定またはマイナスのマスタです。棚卸で実数が入れば反映されます。")

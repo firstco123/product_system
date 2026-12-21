@@ -301,6 +301,10 @@ class MappingRow:
     #: not our ledger's, on purpose, by hand.
     held: bool
     archived: bool
+    #: push_excluded_at is set on this row. Shown, never refused, for the same
+    #: reason as `held`: the client's exclusion stops our ledger's figure, and
+    #: this is how an excluded pair is set to 0 before it is left alone.
+    excluded: bool = False
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -313,6 +317,7 @@ class MappingRow:
             "master_sku": self.master_sku,
             "held": self.held,
             "archived": self.archived,
+            "excluded": self.excluded,
         }
 
 
@@ -648,6 +653,7 @@ class PairPlan:
             "master_sku": mapping.master_sku if mapping is not None else None,
             "held": mapping.held if mapping is not None else None,
             "archived": mapping.archived if mapping is not None else None,
+            "excluded": mapping.excluded if mapping is not None else None,
             "last_write": self.last_write.as_json() if self.last_write is not None else None,
             "current": quantity,
             "expect_current": self.expect,
@@ -828,6 +834,7 @@ async def read_mappings(
             MasterSku.sku_code,
             MasterSku.stock_push_paused_at,
             MasterSku.archived_at,
+            ChannelSkuMapping.push_excluded_at,
         )
         .join(MasterSku, MasterSku.id == ChannelSkuMapping.master_sku_id)
         .where(ChannelSkuMapping.channel == CHANNEL, or_(*wanted))
@@ -835,7 +842,18 @@ async def read_mappings(
     )
     found: dict[tuple[str, str], list[MappingRow]] = {figure.key: [] for figure in figures}
     for row in result.all():
-        mapping_id, sku, key, marketplace, active, master_id, code, paused_at, archived_at = row
+        (
+            mapping_id,
+            sku,
+            key,
+            marketplace,
+            active,
+            master_id,
+            code,
+            paused_at,
+            archived_at,
+            excluded_at,
+        ) = row
         if key is None or (sku, key) not in found:
             continue
         found[(sku, key)].append(
@@ -849,6 +867,7 @@ async def read_mappings(
                 master_sku=code,
                 held=paused_at is not None,
                 archived=archived_at is not None,
+                excluded=excluded_at is not None,
             )
         )
     return found

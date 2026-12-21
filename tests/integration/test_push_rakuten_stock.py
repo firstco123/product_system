@@ -9,6 +9,8 @@ and that what `push_safety` refuses never reaches the adapter.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -409,3 +411,54 @@ async def test_a_dash_key_is_not_written_by_the_single_path_either(factory, caps
     assert fake.calls == [("10138", "1800", 166)]
     assert "中止 1ページ" in out
     assert "「-」で始まる行" in out
+
+
+# ---------- a pair the client excluded (migration 0017) ----------
+
+
+async def _exclude(factory, page: str, key: str) -> None:
+    async with factory() as session, session.begin():
+        mapping = (
+            await session.execute(
+                select(ChannelSkuMapping).where(
+                    ChannelSkuMapping.channel == "rakuten",
+                    ChannelSkuMapping.channel_sku == page,
+                    ChannelSkuMapping.channel_variant_key == key,
+                )
+            )
+        ).scalar_one()
+        mapping.push_excluded_at = datetime(2026, 12, 21, 15, 0, tzinfo=UTC)
+        mapping.push_excluded_reason = "楽天在庫0を維持・自動書き込み対象外"
+
+
+async def test_the_single_path_skips_an_excluded_pair_and_writes_the_other_page(
+    factory, capsys
+) -> None:
+    await _master(factory, "P10gold", stock=14, rakuten=[("10072", "1271"), ("10072c", "1273")])
+    await _exclude(factory, "10072c", "1273")
+    fake = _RakutenFake()
+
+    preview = await run(
+        sku_codes=["P10gold"],
+        push_all=False,
+        limit=None,
+        dry_run=True,
+        triggered_by="t",
+        session_factory=factory,
+    )
+    out = capsys.readouterr().out
+    code = await run(
+        sku_codes=["P10gold"],
+        push_all=False,
+        limit=None,
+        dry_run=False,
+        triggered_by="t",
+        session_factory=factory,
+        adapter=fake,
+    )
+
+    assert (preview, code) == (EXIT_OK, EXIT_OK)
+    assert "10072c/1273" in out
+    assert "ご指定により、自動書き込みの対象外です" in out
+    assert "書き込み 1件" in out
+    assert fake.calls == [("10072", "1271", 14)]

@@ -9,5 +9,7 @@
   { "name": "fulfillment_type", "type": "STRING", "mode": "NULLABLE" },
   { "name": "is_active", "type": "BOOLEAN", "mode": "REQUIRED" },
   { "name": "created_at", "type": "TIMESTAMP", "mode": "REQUIRED" },
-  { "name": "updated_at", "type": "TIMESTAMP", "mode": "REQUIRED" }
+  { "name": "updated_at", "type": "TIMESTAMP", "mode": "REQUIRED" },
+  { "name": "push_excluded_at", "type": "TIMESTAMP", "mode": "NULLABLE" },
+  { "name": "push_excluded_reason", "type": "STRING", "mode": "NULLABLE" }
 ]

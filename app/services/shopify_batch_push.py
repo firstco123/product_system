@@ -41,6 +41,8 @@ THE SCREENS THIS PATH ADDS
   times over. It is the Shopify counterpart of `push_safety`'s coarse screen for
   Rakuten, decided by count because Shopify has no page/variant structure to
   read it from;
+* a SKU the client excluded (`ChannelSkuMapping.push_excluded_at`) is skipped
+  (`excluded_by_client`) and does not count toward NOT_FOUND_LIMIT;
 * `available` is set, not `on_hand`: see `shopify_inventory_set`.
 
 This module decides and records; it does not commit and makes no HTTP call. The
@@ -63,7 +65,7 @@ from app.adapters.shopify import SYNTHETIC_SKU_PREFIX
 from app.adapters.shopify_inventory_set import StockLevel
 from app.csv_export import excel_text
 from app.models import SyncAttempt, SyncAttemptStatusEnum, SyncAttemptTypeEnum
-from app.services import inventory
+from app.services import inventory, push_safety
 from app.services.bundle_push import BundlePushService
 from app.services.inventory import PushQuantity
 from app.services.rakuten_batch_push import master_info, stock_sources
@@ -78,6 +80,7 @@ NEGATIVE_QUANTITY = inventory.NEGATIVE_QUANTITY
 DUPLICATE_SKU = "duplicate_sku"
 SHARED_ITEM = "shared_inventory_item"
 NOT_IN_SHOPIFY = "not_in_shopify"
+EXCLUDED_BY_CLIENT = push_safety.EXCLUDED_BY_CLIENT
 SKU_ON_SEVERAL_VARIANTS = "sku_on_several_variants"
 UNTRACKED = "untracked"
 SEVERAL_SKUS = "several_shopify_skus"
@@ -96,6 +99,7 @@ REASON_TEXT: dict[str, str] = {
         "システムの1つの商品に、ショッピファイの複数のSKU（色・サイズ）が対応づいており、"  # noqa: RUF001 (Japanese prose; full-width parens are correct here)
         "色・サイズごとの数が分からないため、書き込みません"
     ),
+    EXCLUDED_BY_CLIENT: push_safety.EXCLUDED_TEXT,
 }
 
 _BLAMED = "（該当 {}）"  # noqa: RUF001 (Japanese prose; full-width parens are correct here)
@@ -215,16 +219,30 @@ async def plan_rows(
         refused_for = _quantity_reason(plan.quantity)
         # Shopify is not screened by `push_safety.screen_targets`, which reads
         # Rakuten's page/variant keys. Its coarse case is caught by count below.
-        for target in plan.screened.targets:
+        # A SKU the client excluded comes back as skipped, and is listed with
+        # that reason so the report names it rather than leaving it out.
+        found = [
+            *((target.channel_sku, None) for target in plan.screened.targets),
+            *(
+                (refusal.channel_sku, refusal.code)
+                for refusal in plan.screened.skipped
+                if refusal.code == EXCLUDED_BY_CLIENT
+            ),
+        ]
+        for channel_sku, screen in found:
             rows.append(
                 SkuRow(
                     master_sku_id=plan.master_sku_id,
                     sku_code=code,
                     is_bundle=is_bundle,
                     held=held,
-                    channel_sku=target.channel_sku,
+                    channel_sku=channel_sku,
                     quantity=plan.quantity,
-                    reasons=[*common, *([refused_for] if refused_for else [])],
+                    reasons=[
+                        *common,
+                        *([screen] if screen else []),
+                        *([refused_for] if refused_for else []),
+                    ],
                     stock_master_sku_id=stock_of.get(plan.master_sku_id),
                 )
             )
@@ -541,6 +559,7 @@ __all__ = [
     "CHANNEL",
     "COMPARISON_HEADER",
     "DUPLICATE_SKU",
+    "EXCLUDED_BY_CLIENT",
     "HELD",
     "INTERRUPTED",
     "INTERRUPTED_TEXT",

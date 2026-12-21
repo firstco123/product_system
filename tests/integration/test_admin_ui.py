@@ -1856,3 +1856,55 @@ async def test_cancelling_a_stocktake_after_an_approval_is_refused(
 
     assert r.status_code == 303
     assert "flash=cancelfailed" in r.headers["location"]
+
+
+async def test_sync_errors_never_retries_a_pair_the_client_excluded(
+    admin_client, _test_engine, monkeypatch
+) -> None:
+    """再実行 reaches push_single without passing screen_targets, so a failed push
+    to a pair excluded since (exclude_channel_push, 2026-12-21) would write our
+    figure to a page the client asked to leave alone. The other page's row of
+    the same master stays retryable."""
+    from app.ui.routes import sync_errors as sync_errors_module
+
+    factory = async_sessionmaker(_test_engine, expire_on_commit=False, autoflush=False)
+    sku_id = await _seed_sku(factory, "R39us6gold", "R39 US6 gold")
+    async with factory() as session, session.begin():
+        for key, excluded in (("1149", True), ("1150", False)):
+            session.add(
+                ChannelSkuMapping(
+                    master_sku_id=sku_id,
+                    channel="rakuten",
+                    channel_sku="10048c",
+                    channel_variant_key=key,
+                    is_active=True,
+                    push_excluded_at=datetime.now(UTC) if excluded else None,
+                    push_excluded_reason="倉庫のまま" if excluded else None,
+                )
+            )
+    excluded_id = await _seed_push(factory, sku_id, status="failed", variant_key="1149")
+    free_id = await _seed_push(factory, sku_id, status="failed", variant_key="1150")
+    built: list[str] = []
+    monkeypatch.setattr(
+        sync_errors_module,
+        "build_retry_adapter",
+        lambda channel, settings: built.append(channel),
+    )
+
+    r = await admin_client.get("/admin/sync-errors", headers=_auth_header())
+    assert r.status_code == 200
+    assert _retry_form(excluded_id) not in r.text
+    assert _retry_form(free_id) in r.text
+    assert "ご指定により自動書き込みの対象外" in r.text
+
+    r = await admin_client.post(
+        f"/admin/sync-errors/{excluded_id}/retry",
+        headers=_auth_header(),
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert "flash=excluded" in r.headers["location"]
+    assert built == []
+
+    r = await admin_client.get("/admin/sync-errors?flash=excluded", headers=_auth_header())
+    assert "対象外になっているため" in r.text

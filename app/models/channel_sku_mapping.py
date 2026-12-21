@@ -2,7 +2,17 @@
 
 from __future__ import annotations
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, ForeignKey, String, UniqueConstraint
+from datetime import datetime
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin
@@ -49,6 +59,12 @@ class ChannelSkuMapping(Base, TimestampMixin):
             "channel_variant_key IS NULL OR length(channel_variant_key) > 0",
             name="ck_channel_sku_mapping_variant_key_not_blank",
         ),
+        # A reason with no exclusion reads as excluded and is not: the one
+        # combination an operator could act on wrongly (as on master_skus).
+        CheckConstraint(
+            "push_excluded_reason IS NULL OR push_excluded_at IS NOT NULL",
+            name="ck_channel_sku_mapping_push_excluded_reason",
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -65,3 +81,14 @@ class ChannelSkuMapping(Base, TimestampMixin):
     marketplace_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     fulfillment_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # 「この対応づけ(楽天の1組、ショッピファイの1SKU)へは在庫を自動で書き込まない」。
+    # NULL が既定で、自動書き込みの対象を意味する(migration 0017)。
+    # master_skus.stock_push_paused_at と違い、マスタ単位ではなく対応づけ単位:
+    # クライアントの除外指定(2026-12-21、84組)には、同じマスタの2ページの片方だけを
+    # 外すものが17マスタあり、マスタ単位の保留ではもう片方のページとショッピファイまで
+    # 止めてしまう。is_active = false では代替できない。注文の取り込みはこの行で
+    # マスタを引くため、止めると注文が引き落とされなくなる。
+    push_excluded_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    push_excluded_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
