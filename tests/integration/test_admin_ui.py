@@ -690,6 +690,27 @@ async def test_mapping_create_and_delete(admin_client, _test_engine) -> None:
         assert rows == []
 
 
+async def test_mapping_list_renders_rows(admin_client, _test_engine) -> None:
+    # The phone cards render on every request (CSS hides them on desktop), so a
+    # broken macro call there turned the whole page into a 500 once any row existed.
+    factory = async_sessionmaker(_test_engine, expire_on_commit=False, autoflush=False)
+    sku_id = await _seed_sku(factory, "L-1", "Listed")
+    async with factory() as session, session.begin():
+        session.add(
+            ChannelSkuMapping(
+                master_sku_id=sku_id, channel="shopify", channel_sku="LIST-1", is_active=True
+            )
+        )
+
+    r = await admin_client.get("/admin/mappings", headers=_auth_header())
+    assert r.status_code == 200
+    assert r.text.count("LIST-1") >= 2  # desktop row and phone card
+
+    r = await admin_client.get("/admin/mappings?q=LIST-1", headers=_auth_header())
+    assert r.status_code == 200
+    assert "LIST-1" in r.text
+
+
 async def test_mapping_csv_export(admin_client, _test_engine) -> None:
     factory = async_sessionmaker(_test_engine, expire_on_commit=False, autoflush=False)
     sku_id = await _seed_sku(factory, "E-1", "ExportMe")
