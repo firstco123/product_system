@@ -735,8 +735,8 @@ async def test_include_held_writes_the_named_held_master(factory, rms, clients, 
 
 
 async def test_refused_pairs_are_never_read_or_written(factory, rms, clients, notifier) -> None:
-    """A "-" key, an uncounted master, a page-level row and a 在庫管理対象外
-    master: none of them reach RMS at all."""
+    """An uncounted master, a page-level row and a 在庫管理対象外 master: none
+    of them reach RMS at all, while a "-" key beside them is written."""
     await _master(factory, "B48gold", stock=166, rakuten=[("10095", "-gold")])
     await _master(factory, "10091-gold", stock=None, rakuten=[("10091", "1600")])
     await _master(factory, "N55gold", stock=10, rakuten=[("10048", None), ("10048", "1147")])
@@ -761,10 +761,10 @@ async def test_refused_pairs_are_never_read_or_written(factory, rms, clients, no
 
     outcome = await _batch(clients, factory, push_all=True)
 
-    assert rms.paths() == [("bulk-get", 1), ("bulk-upsert", 1), ("bulk-get", 1)]
-    assert rms.stock[("10095", "-gold")] == 3
+    assert rms.paths() == [("bulk-get", 2), ("bulk-upsert", 2), ("bulk-get", 2)]
+    assert rms.stock[("10095", "-gold")] == 166
     assert rms.stock[("10091", "1600")] == 4
-    assert outcome.reasons == {"dash_prefixed_key": 1, "unknown_quantity": 1}
+    assert outcome.reasons == {"unknown_quantity": 1}
     assert outcome.page_rows == 1
     assert outcome.exit_code == cli.EXIT_OK
 
@@ -924,7 +924,7 @@ async def test_the_report_lists_every_pair_against_rms_and_writes_nothing(
     assert by_pair[("10091", "1600")][3:6] == ["", "4", ""]
     assert by_pair[("10091", "1600")][8] == "unknown_quantity"
     assert by_pair[("10095", "-gold")][4] == "3"
-    assert by_pair[("10095", "-gold")][8] == "dash_prefixed_key"
+    assert by_pair[("10095", "-gold")][7:9] == ["書き込み", ""]
     assert by_pair[("025", "1700")][4] == "no record"
     assert "no_rms_record" in by_pair[("025", "1700")][8]
 

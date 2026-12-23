@@ -82,7 +82,6 @@ CHANNEL = "rakuten"
 HELD = "held"
 PAGE_LEVEL_ROW = push_safety.PAGE_LEVEL_ROW
 COARSE_MASTER = push_safety.COARSE_MASTER
-DASH_PREFIXED_KEY = push_safety.DASH_PREFIXED_KEY
 EXCLUDED_BY_CLIENT = push_safety.EXCLUDED_BY_CLIENT
 UNKNOWN_QUANTITY = inventory.UNKNOWN_QUANTITY
 NEGATIVE_QUANTITY = inventory.NEGATIVE_QUANTITY
@@ -97,7 +96,6 @@ REASON_TEXT: dict[str, str] = {
     HELD: "手動保留中のため書き込みません",
     PAGE_LEVEL_ROW: "ページ単位の対応づけのため、書き込み先がありません",
     COARSE_MASTER: "1つのマスタが同じページの複数のSKUに対応づいています。マスタの分割が必要です",
-    DASH_PREFIXED_KEY: "SKU管理番号が「-」で始まります。扱いが決まるまで書き込みません",
     EXCLUDED_BY_CLIENT: push_safety.EXCLUDED_TEXT,
     UNKNOWN_QUANTITY: "実数が未確定です。棚卸の記録がありません",
     NEGATIVE_QUANTITY: "システムの在庫数がマイナスです",
@@ -693,7 +691,6 @@ __all__ = [
     "CHANNEL",
     "COARSE_MASTER",
     "COMPARISON_HEADER",
-    "DASH_PREFIXED_KEY",
     "DUPLICATE_PAIR",
     "EXCLUDED_BY_CLIENT",
     "HELD",

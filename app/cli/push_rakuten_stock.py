@@ -273,9 +273,6 @@ _BLOCKED_HINT = {
     push_safety.COARSE_MASTER: (
         "マスタをSKU単位に分割するまで在庫を反映できないページがあります。"
     ),
-    push_safety.DASH_PREFIXED_KEY: (
-        "SKU管理番号が「-」で始まる行は、扱いが決まるまで書き込みません。"
-    ),
 }
 
 

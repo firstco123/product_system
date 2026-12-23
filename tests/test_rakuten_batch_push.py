@@ -223,7 +223,7 @@ def test_the_report_rows_carry_every_column_and_reason() -> None:
             rms=MISSING,
             code="N55silver",
         ),
-        _row("-gold", manage="10095", reasons=[batch.DASH_PREFIXED_KEY], rms=UNKNOWN, code="B48"),
+        _row("-gold", manage="10095", reasons=[batch.HELD], rms=UNKNOWN, code="B48"),
         _row(None, reasons=[batch.PAGE_LEVEL_ROW]),
     ]
     out = batch.comparison_rows(rows)
@@ -341,7 +341,7 @@ def test_the_other_pairs_are_sorted_and_a_refused_one_is_named_too() -> None:
     same figure once its reason is cleared."""
     rows = [
         _row("b2", manage="pb", code="X"),
-        _row("a9", manage="pa", code="X", reasons=[batch.DASH_PREFIXED_KEY]),
+        _row("a9", manage="pa", code="X", reasons=[batch.HELD]),
         _row("b1", manage="pb", code="X"),
     ]
     out = {r[2]: r[SHARED] for r in batch.comparison_rows(rows)}
@@ -571,7 +571,6 @@ def test_every_reason_has_words() -> None:
         batch.HELD,
         batch.PAGE_LEVEL_ROW,
         batch.COARSE_MASTER,
-        batch.DASH_PREFIXED_KEY,
         batch.UNKNOWN_QUANTITY,
         batch.NEGATIVE_QUANTITY,
         batch.DUPLICATE_PAIR,

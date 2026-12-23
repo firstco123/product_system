@@ -43,17 +43,16 @@ ONE MASTER ACROSS SEVERAL SKUs OF ONE PAGE HAS NO CORRECT QUANTITY
     read, and two SKUs holding 4 apiece this morning still cannot both be set
     from one figure tomorrow.
 
-A SKU管理番号 STARTING WITH "-" IS HELD BACK UNTIL IT IS DECIDED
+A SKU管理番号 STARTING WITH "-" IS WRITTEN LIKE ANY OTHER
 
     28 live SKU-level Rakuten rows have one, such as 10095/-gold or
-    10138/-gold-B54, on 18 masters (BigQuery, 11/28). The shape is legal (RMS
-    takes letters, digits, - and _), but what each of these rows should carry
-    has not been settled: two of them are the B47 bangle on page 10097, mapped
-    to Rakuten-only duplicates that the relink cannot repoint (D22). Until that
-    is decided (docs/42 §7) neither Rakuten write path sends them a figure, and
-    the comparison report names them with RMS's current figure beside each. The
-    page-level rows whose 商品管理番号 starts with "-" were never written: a
-    page-level row is skipped whatever its key.
+    10138/-gold-B54. RMS takes letters, digits, - and _, and the batched write
+    to such a pair was proven in production before the hourly job was switched
+    on (2026-12-24), so these rows are no longer held back. They were held while
+    it was unsettled which master each should carry; 26 of them now point at the
+    masters Shopify sells, and the two on page 10097 (the B47 bangle) point at
+    Rakuten-only masters nobody has counted, which keeps them out as
+    UNKNOWN_QUANTITY. A page-level row is still skipped whatever its key.
 
 A MAPPING THE CLIENT EXCLUDED IS NOT WRITTEN, ON ANY CHANNEL
 
@@ -90,7 +89,6 @@ RAKUTEN = "rakuten"
 #: Stable slugs, so logs and tests name a reason instead of matching prose.
 PAGE_LEVEL_ROW = "page_level_row"
 COARSE_MASTER = "coarse_master"
-DASH_PREFIXED_KEY = "dash_prefixed_key"
 EXCLUDED_BY_CLIENT = "excluded_by_client"
 
 #: The client's own words for an excluded mapping, in every report that names one.
@@ -187,18 +185,6 @@ def _coarse_master_refusals(channel_sku: str, keys: Sequence[str]) -> list[Refus
     ]
 
 
-def _dash_key_refusal(channel_sku: str, key: str) -> Refusal:
-    return Refusal(
-        channel_sku=channel_sku,
-        variant_key=key,
-        code=DASH_PREFIXED_KEY,
-        message=(
-            f"商品管理番号 {channel_sku} のSKU管理番号「{key}」は「-」で始まります。"
-            "この形のSKU管理番号は扱いが決まるまで、在庫を書き込みません。"
-        ),
-    )
-
-
 def _excluded_refusal(target: ChannelTarget) -> Refusal:
     return Refusal(
         channel_sku=target.channel_sku,
@@ -241,8 +227,6 @@ def screen_targets(targets: Sequence[ChannelTarget], *, channel: str) -> Screene
         for row in variants:
             if row.excluded:
                 screened.skipped.append(_excluded_refusal(row))
-            elif row.variant_key is not None and row.variant_key.startswith("-"):
-                screened.blocked.append(_dash_key_refusal(channel_sku, row.variant_key))
             else:
                 screened.targets.append(row)
     return screened
@@ -250,7 +234,6 @@ def screen_targets(targets: Sequence[ChannelTarget], *, channel: str) -> Screene
 
 __all__ = [
     "COARSE_MASTER",
-    "DASH_PREFIXED_KEY",
     "EXCLUDED_BY_CLIENT",
     "EXCLUDED_TEXT",
     "NEGATIVE_QUANTITY",

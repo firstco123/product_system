@@ -390,9 +390,9 @@ async def test_all_still_leaves_a_held_master_alone(factory) -> None:
     assert fake.calls == [("10048", "1147", 6)]
 
 
-async def test_a_dash_key_is_not_written_by_the_single_path_either(factory, capsys) -> None:
-    """Both write paths screen through `push_safety`, so neither sends the 28
-    "-" rows a figure until they are decided."""
+async def test_a_dash_key_is_written_by_the_single_path_too(factory, capsys) -> None:
+    """Both write paths screen through `push_safety`, so both send the "-" rows
+    their figure now that the batched write to one is proven."""
     await _master(factory, "B48gold", stock=166, rakuten=[("10095", "-gold"), ("10138", "1800")])
     fake = _RakutenFake()
 
@@ -408,9 +408,8 @@ async def test_a_dash_key_is_not_written_by_the_single_path_either(factory, caps
 
     out = capsys.readouterr().out
     assert code == EXIT_OK
-    assert fake.calls == [("10138", "1800", 166)]
-    assert "中止 1ページ" in out
-    assert "「-」で始まる行" in out
+    assert sorted(fake.calls) == [("10095", "-gold", 166), ("10138", "1800", 166)]
+    assert "中止 1ページ" not in out
 
 
 # ---------- a pair the client excluded (migration 0017) ----------

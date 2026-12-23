@@ -152,31 +152,24 @@ def test_input_order_is_preserved_so_two_runs_can_be_compared() -> None:
     assert screened.targets == targets
 
 
-# ---------- a SKU管理番号 starting with "-" (s8) ----------
+# ---------- a SKU管理番号 starting with "-" ----------
 
 
-def test_a_dash_key_is_held_back_and_named() -> None:
-    """28 live rows, e.g. 10095/-gold (B48gold) and 10097/-gold (the B47 bangle),
-    wait on a decision (docs/42 §7), so no Rakuten write path sends them one."""
-    from app.services.push_safety import DASH_PREFIXED_KEY
-
-    screened = screen_targets([_t("10095", "-gold"), _t("10138c", "-gold-B54")], channel="rakuten")
-    assert screened.targets == []
-    assert [(r.channel_sku, r.variant_key, r.code) for r in screened.blocked] == [
-        ("10095", "-gold", DASH_PREFIXED_KEY),
-        ("10138c", "-gold-B54", DASH_PREFIXED_KEY),
-    ]
-    assert "「-gold」" in screened.blocked[0].message
-    assert screened.wholly_blocked is True
+def test_a_dash_key_is_written_like_any_other() -> None:
+    """28 live rows, e.g. 10095/-gold (B48gold), were held back until the
+    batched write to one was proven in production (2026-12-24)."""
+    targets = [_t("10095", "-gold"), _t("10138c", "-gold-B54")]
+    screened = screen_targets(targets, channel="rakuten")
+    assert screened.targets == targets
+    assert screened.blocked == []
 
 
-def test_a_dash_key_holds_back_only_its_own_row() -> None:
-    """The master's other pages are still written."""
+def test_a_dash_key_beside_a_page_level_row_is_still_written() -> None:
     screened = screen_targets(
         [_t("10094", "1500"), _t("10094c", "-gold"), _t("10094c")], channel="rakuten"
     )
-    assert screened.targets == [_t("10094", "1500")]
-    assert [r.variant_key for r in screened.blocked] == ["-gold"]
+    assert screened.targets == [_t("10094", "1500"), _t("10094c", "-gold")]
+    assert screened.blocked == []
     assert [r.code for r in screened.skipped] == [PAGE_LEVEL_ROW]
 
 
