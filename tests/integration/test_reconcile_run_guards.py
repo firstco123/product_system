@@ -396,7 +396,9 @@ async def test_finalizing_says_the_stock_changed_at_approval_and_no_channel_was_
     assert "定期同期" not in page.text
     assert "照合を確定しました。確定は照合を締めるだけで" in page.text  # the flash
     assert "この照合は確定済みです" in page.text  # the finished run's banner
-    assert "楽天・Shopify の在庫数は、承認・確定では書き換わりません" in page.text
+    assert "承認・確定では書き換わりません" not in page.text
+    # Neither wrote a channel itself; the hourly pushes carry the figure later.
+    assert "楽天（毎時30分）と Shopify（毎時0分）にも書き込まれます" in page.text  # noqa: RUF001
     assert await _on_hand(factory, master_id) == 5  # and not again at 確定
 
 

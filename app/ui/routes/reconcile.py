@@ -493,19 +493,16 @@ def _flash(token: str | None) -> dict[str, str] | None:
         "approved": ("ok", "差分を承認し、在庫へ反映しました。"),
         "skipped": ("ok", "差分をスキップしました。"),
         # Approving changed the stock; finalizing only closes the run, and
-        # neither writes a channel (D-9). Only the pages the hourly Shopify job
-        # writes follow, at the :00 after each approval that changed the stock
-        # they are derived from, and never a held one. The Rakuten half holds
-        # while rakuten_push_hourly is paused (infra/terraform/scheduler.tf):
-        # reword it, and reconcile_detail.html and manual.html, when that job
-        # starts. The banner below the diffs names the hourly pages.
+        # neither writes a channel itself. Since 2026-12-24 the hourly pushes
+        # (infra/terraform/scheduler.tf) carry the approved figure to Rakuten at
+        # :30 and Shopify at :00, except for what they skip. If either job is
+        # paused again, reword this, reconcile_detail.html and manual.html.
         "finalized": (
             "ok",
             "照合を確定しました。確定は照合を締めるだけで、在庫数は各差分を承認した時点で"
-            "変わっています。楽天・Shopify の在庫数は、承認・確定では書き換わりません。"
-            "ただし、1時間ごとに自動で書き込む商品は、構成品などのもとになる在庫数が承認で"
-            "変わると、その次の毎時0分に Shopify の数も変わります。"
-            "手動運用中の商品は除きます。",
+            "変わっています。承認で変わった在庫数は、次の自動書き込みで楽天（毎時30分）と"  # noqa: RUF001
+            " Shopify（毎時0分）にも書き込まれます。手動運用中の商品、ご指定で対象外の商品、"  # noqa: RUF001
+            "在庫数が未確定・マイナスの商品は除きます。",
         ),
         "cancelled": ("ok", "この照合を取り消しました。"),
         "notfound": ("error", "対象の照合が見つかりません。"),

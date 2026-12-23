@@ -2,11 +2,10 @@
 
 After 確定 it said 「チャネルへの反映は定期同期で行われます」. Nothing writes a
 channel when a diff is approved or a run is finalized: the stock changes at each
-approval, 確定 only closes the run, and only the pages the hourly Shopify job
-writes (sets, shared-stock pages, N108 45cm and 約42cm) follow, at the :00
-after each approval that changed the stock they are derived from, held pages
-excepted. An ordinary master's Shopify stock is CROSS MALL's, and Rakuten is not
-written yet. The finalized flash and the banner of a finished run say so.
+approval and 確定 only closes the run. Since 2026-12-24 the hourly pushes carry
+the approved figure to Rakuten at :30 and Shopify at :00, except for held,
+excluded, uncounted and negative masters. The finalized flash and the banner of
+a finished run say so.
 """
 
 from __future__ import annotations
@@ -25,11 +24,14 @@ pytestmark = pytest.mark.unit
 
 #: The promise the screens used to make.
 PERIODIC_SYNC = "定期同期"
-#: When the hourly pages follow: the :00 after the approval, and only when it
-#: changed what they are derived from. Not 「次の毎時0分」 from whenever the
-#: text is read.
-FOLLOWS_THE_APPROVAL = "が承認で変わると、その次の毎時0分に Shopify の数も変わります"
+#: When the channels follow: the hourly write after the approval, on both
+#: channels. Not 「次の毎時0分」 from whenever the text is read.
+FOLLOWS_THE_APPROVAL = "の自動書き込みで楽天（毎時30分）と Shopify（毎時0分）にも書き込まれます"  # noqa: RUF001
 UNCONDITIONAL = "は、次の毎時0分"
+#: The old promise that approving never reaches either channel.
+NEVER_WRITTEN = "承認・確定では書き換わりません"
+#: What the hourly pushes leave alone.
+NOT_WRITTEN = ("手動運用中の商品", "ご指定で対象外の商品", "在庫数が未確定・マイナスの商品")
 
 
 def test_the_finalized_flash_says_what_finalizing_did() -> None:
@@ -39,20 +41,19 @@ def test_the_finalized_flash_says_what_finalizing_did() -> None:
     assert PERIODIC_SYNC not in message
     assert "確定は照合を締めるだけ" in message
     assert "在庫数は各差分を承認した時点で変わっています" in message
-    assert "楽天・Shopify の在庫数は、承認・確定では書き換わりません" in message
-    assert "次の毎時0分に Shopify の数も変わります" in message
+    assert NEVER_WRITTEN not in message
+    assert FOLLOWS_THE_APPROVAL in message
 
 
-def test_the_finalized_flash_says_when_the_hourly_pages_follow() -> None:
-    """Right after 確定, 「次の毎時0分」 reads as the :00 after the 確定, but a
-    diff approved before the last :00 was written then, and a held set (the
-    gift sets the client enters by hand) is never written at all."""
+def test_the_finalized_flash_says_what_is_never_written() -> None:
+    """A held set (the gift sets the client enters by hand), an excluded pair
+    and an uncounted or negative master are never written at all."""
     flash = _flash("finalized")
     assert flash is not None
     message = flash["message"]
-    assert FOLLOWS_THE_APPROVAL in message
     assert UNCONDITIONAL not in message
-    assert "手動運用中の商品は除きます" in message
+    for skipped in NOT_WRITTEN:
+        assert skipped in message
 
 
 def _finished_run_page(**overrides: object) -> str:
@@ -84,12 +85,11 @@ def test_a_finished_run_says_the_stock_changed_at_approval() -> None:
     assert "在庫数は各差分を承認した時点で変わっており、確定は照合を締めるだけです" in page
 
 
-def test_a_finished_run_names_the_only_pages_that_follow() -> None:
+def test_a_finished_run_names_what_is_never_written() -> None:
     page = _finished_run_page()
-    assert "楽天・Shopify の在庫数は、承認・確定では書き換わりません" in page
-    assert "N108 の45cmと約42cm" in page
-    assert "次の毎時0分に Shopify の数も変わります" in page
-    assert "手動運用中の商品を除きます" in page
+    assert NEVER_WRITTEN not in page
+    for skipped in NOT_WRITTEN:
+        assert skipped in page
 
 
 def test_a_finished_run_says_when_the_hourly_pages_follow() -> None:
@@ -123,7 +123,7 @@ def test_the_explanation_belongs_to_finished_runs_only() -> None:
     """A cancelled run changed nothing; it keeps its own line."""
     page = _finished_run_page(status="cancelled", notes="admin UI cancel")
     assert "この照合は取り消されました" in page
-    assert "承認・確定では書き換わりません" not in page
+    assert FOLLOWS_THE_APPROVAL not in page
 
 
 def test_no_screen_promises_a_periodic_sync() -> None:

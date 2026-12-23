@@ -1,8 +1,9 @@
 """The scheduler jobs, read from the Terraform source (RK-SCHED, D14, D19).
 
 Like test_bigquery_export_iam.py, these cannot prove what is live, only what an
-apply would make it. The two that matter most are both pauses: the new Rakuten
-job is created paused, and the Shopify audit, paused by hand, stays paused.
+apply would make it. Both hourly pushes were switched on 2026-12-24, with the
+set-only push paused in the same apply; the Shopify audit, paused by hand,
+stays paused.
 """
 
 from __future__ import annotations
@@ -29,10 +30,10 @@ def _setting(block: str, key: str) -> str | None:
     return found.group(1) if found else None
 
 
-def test_the_rakuten_push_job_is_created_paused() -> None:
-    """Switching it on rewrites the storefront hourly; the client approves that
-    separately (letter 2), so the job must not start running on apply."""
-    assert _setting(_block("rakuten_push_hourly"), "paused") == "true"
+def test_the_rakuten_push_job_is_switched_on() -> None:
+    """The client approved the change list (letter 2); it runs from
+    2026-12-24 10:30 JST. Pausing it again is a decision, made here."""
+    assert _setting(_block("rakuten_push_hourly"), "paused") == "false"
 
 
 def test_the_rakuten_push_runs_hourly_at_half_past_all_day() -> None:
@@ -63,17 +64,17 @@ def test_the_shopify_audit_stays_paused() -> None:
 
 
 def test_no_other_job_was_paused_by_this_change() -> None:
-    for name in ("bq_export_daily", "rakuten_poll", "shopify_poll", "bundle_push_hourly"):
+    for name in ("bq_export_daily", "rakuten_poll", "shopify_poll"):
         assert _setting(_block(name), "paused") is None, name
 
 
 # ---------- the Shopify push (12/24 go-live) ----------
 
 
-def test_the_shopify_push_job_is_created_paused() -> None:
-    """It rewrites every Shopify product's stock hourly; the switch-on is its
-    own apply, together with pausing bundle_push_hourly."""
-    assert _setting(_block("shopify_push_hourly"), "paused") == "true"
+def test_the_shopify_push_job_is_switched_on() -> None:
+    """It rewrites every Shopify product's stock hourly, from 2026-12-24
+    11:00 JST, switched on in the same apply that paused bundle_push_hourly."""
+    assert _setting(_block("shopify_push_hourly"), "paused") == "false"
 
 
 def test_the_shopify_push_runs_hourly_on_the_hour() -> None:
@@ -95,7 +96,10 @@ def test_the_shopify_push_targets_its_endpoint_with_the_apps_oidc_token() -> Non
     assert "service_account_email = google_service_account.app.email" in block
 
 
-def test_the_set_push_stays_on_until_the_switch_on() -> None:
-    """Pausing it is part of the switch-on, not of creating the new job: until
-    then it is what writes the set pages."""
-    assert _setting(_block("bundle_push_hourly"), "paused") is None
+def test_the_set_push_is_paused_while_the_shopify_push_runs() -> None:
+    """Both write the set pages at :00, one setting on_hand and the other
+    available, so they would rewrite each other's figure: exactly one runs."""
+    set_paused = _setting(_block("bundle_push_hourly"), "paused") == "true"
+    shopify_paused = _setting(_block("shopify_push_hourly"), "paused") == "true"
+    assert set_paused != shopify_paused
+    assert set_paused

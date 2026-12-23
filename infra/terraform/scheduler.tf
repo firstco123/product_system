@@ -106,10 +106,11 @@ resource "google_cloud_scheduler_job" "shopify_audit_daily" {
 # it; decoupled from sale ingestion so pushes stay batched and rate-limited.
 resource "google_cloud_scheduler_job" "bundle_push_hourly" {
   name        = "product-system-bundle-push-hourly"
-  description = "Hourly derived bundle/shared-stock availability push to Shopify."
+  description = "Hourly derived bundle/shared-stock availability push to Shopify (paused 2026-12-24; shopify_push_hourly replaced it)."
   schedule    = "0 * * * *"
   time_zone   = "Etc/UTC"
   region      = var.region
+  paused      = true
 
   http_target {
     http_method = "POST"
@@ -124,11 +125,11 @@ resource "google_cloud_scheduler_job" "bundle_push_hourly" {
 
 # Batched Rakuten stock push (RK-SCHED, D19) — hourly at :30, all day.
 #
-# CREATED PAUSED. Switching it on rewrites the live Rakuten storefront every
-# hour, so it waited for the client to approve the change list in letter 2. The
-# switch-on is its own change: `paused = false` here, applied with -target
-# (README.md). A bare `gcloud scheduler jobs resume` would leave this saying
-# paused, and the next apply touching the job would pause it again.
+# Created paused and SWITCHED ON 2026-12-24 (first run 10:30 JST), once the
+# client had approved the change list in letter 2. It rewrites the live Rakuten
+# storefront every hour. Pause or resume it only here, applied with -target
+# (README.md): a bare `gcloud scheduler jobs pause|resume` would leave this file
+# disagreeing, and the next apply touching the job would undo it.
 #
 # :30 keeps it clear of the :00 Shopify push and the :20 rollup, and of the
 # nightly jobs (03:00 BigQuery export and 04:10 rollup repair, JST). It ran
@@ -146,11 +147,11 @@ resource "google_cloud_scheduler_job" "bundle_push_hourly" {
 # overlap.
 resource "google_cloud_scheduler_job" "rakuten_push_hourly" {
   name             = "product-system-rakuten-push-hourly"
-  description      = "Hourly batched Rakuten stock push (created paused; switch-on is a separate step)."
+  description      = "Hourly batched Rakuten stock push (switched on 2026-12-24)."
   schedule         = "30 * * * *" # UTC; every hour at :30, so 0:30-23:30 JST.
   time_zone        = "Etc/UTC"
   region           = var.region
-  paused           = true
+  paused           = false
   attempt_deadline = "180s"
 
   http_target {
@@ -166,7 +167,9 @@ resource "google_cloud_scheduler_job" "rakuten_push_hourly" {
 
 # Batched Shopify stock push — hourly at :00, every Shopify-mapped master.
 #
-# CREATED PAUSED, like the Rakuten job. It writes every ordinary master's
+# Created paused, like the Rakuten job, and SWITCHED ON 2026-12-24 (first run
+# 11:00 JST), with bundle_push_hourly paused in the same apply. It writes every
+# ordinary master's
 # Shopify stock as well as the set parents', which `bundle_push_hourly` writes
 # today, so it replaces that job rather than running beside it: the old job sets
 # `on_hand` on the set pages and this one sets `available`, and both at :00
@@ -180,11 +183,11 @@ resource "google_cloud_scheduler_job" "rakuten_push_hourly" {
 # next hour is the retry.
 resource "google_cloud_scheduler_job" "shopify_push_hourly" {
   name             = "product-system-shopify-push-hourly"
-  description      = "Hourly batched Shopify stock push for every mapped master (created paused; switch-on is a separate step)."
+  description      = "Hourly batched Shopify stock push for every mapped master (switched on 2026-12-24)."
   schedule         = "0 * * * *" # UTC; every hour at :00, so all day in JST too.
   time_zone        = "Etc/UTC"
   region           = var.region
-  paused           = true
+  paused           = false
   attempt_deadline = "180s"
 
   http_target {

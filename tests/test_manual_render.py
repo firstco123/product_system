@@ -226,19 +226,24 @@ def test_the_warning_names_approval_as_what_changes_stock(html: str) -> None:
 
 
 def test_the_appendix_says_what_writes_each_channel(html: str) -> None:
-    """Rakuten is not written yet, and Shopify only for the hourly pages: an
-    ordinary master's Shopify stock is CROSS MALL's (D-9)."""
-    assert "Shopify へは反映されます" not in html
-    assert "楽天への在庫の書き込みは、まだ稼働していません" in html
-    assert "ご承認をいただくまで停止しています" in html
-    # The relinking and the "-" keys are still to do (letter 2), and the
-    # window is still to be agreed (letters 1 and 2).
-    assert "対応付けは済んでおり" not in html
-    assert "付け替えなどが残っており" in html
-    assert "稼働の前に済ませます" in html
-    assert "稼働の開始日時と書き込む時間帯は、別途ご相談のうえで決めます" in html
-    assert "N108 の45cmと約42cm" in html
-    assert "通常の商品の Shopify の在庫数は CROSS MALL から更新されます" in html
+    """Both hourly pushes run from 2026-12-24, and CROSS MALL writes nothing:
+    the manual must not send anyone to it for Shopify's stock any more."""
+    assert "まだ稼働していません" not in html
+    assert "CROSS MALL から更新" not in html
+    assert "楽天へは、2026年12月24日 10時30分から" in html
+    assert "Shopify へは、2026年12月24日 11時から" in html
+    assert "CROSS MALL の在庫連携は停止しています" in html
+    # What each push leaves alone, so nobody waits on a page it will never write.
+    for skipped in ("手動運用中の商品", "ご指定で対象外", "在庫数が未確定・マイナス"):
+        assert skipped in html
+
+
+def test_approving_is_said_to_reach_both_channels(html: str) -> None:
+    """The old wording (approving never touches Rakuten or Shopify) is false
+    once the hourly pushes run."""
+    assert "承認・確定では書き換わりません" not in html
+    assert "この画面の登録では変わりません" not in html
+    assert "次の自動書き込みで楽天・Shopify の在庫数も変わります" in html
 
 
 SCHEDULER_TF = Path("infra/terraform/scheduler.tf")
@@ -249,18 +254,22 @@ SCHEDULER_TF = Path("infra/terraform/scheduler.tf")
 SCHEDULED_JOBS: dict[str, tuple[str, bool, str]] = {
     "rakuten_poll": ("*/5 * * * *", False, "楽天の受注取得（5分ごと）"),  # noqa: RUF001
     "shopify_poll": ("*/15 * * * *", False, "Shopify の受注取得（15分ごと）"),  # noqa: RUF001
-    "bundle_push_hourly": ("0 * * * *", False, "Shopify への在庫書き込み（毎時0分）"),  # noqa: RUF001
+    "bundle_push_hourly": (
+        "0 * * * *",
+        True,
+        "共有在庫だけの Shopify への在庫書き込み（毎時0分）は 2026年12月24日から停止",  # noqa: RUF001
+    ),
     "rollup_hourly": ("20 * * * *", False, "分析の集計（毎時20分"),  # noqa: RUF001
     "rollup_nightly_repair": ("10 19 * * *", False, "毎日4時10分の修復"),
     "bq_export_daily": ("0 18 * * *", False, "BigQuery エクスポート（毎日3時）"),  # noqa: RUF001
     "rakuten_push_hourly": (
         "30 * * * *",
-        True,
+        False,
         "楽天への在庫書き込み（毎日0時30分〜23時30分の毎時30分）",  # noqa: RUF001
     ),
     "shopify_push_hourly": (
         "0 * * * *",
-        True,
+        False,
         "Shopify へのすべての商品の在庫書き込み（毎時0分。",  # noqa: RUF001
     ),
     "shopify_audit_daily": (
@@ -312,7 +321,7 @@ def test_every_scheduled_job_is_in_the_appendix() -> None:
 
 
 def test_the_revision_date_is_shown(html: str) -> None:
-    assert "2026年11月30日 改訂" in html
+    assert "2026年12月24日 改訂" in html
 
 
 def test_a_reconcile_approval_needs_a_consultation_first(html: str) -> None:
