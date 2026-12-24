@@ -493,7 +493,7 @@ def _flash(token: str | None) -> dict[str, str] | None:
         "approved": ("ok", "差分を承認し、在庫へ反映しました。"),
         "skipped": ("ok", "差分をスキップしました。"),
         # Approving changed the stock; finalizing only closes the run, and
-        # neither writes a channel itself. Since 2026-12-24 the hourly pushes
+        # neither writes a channel itself. Since 2026-12-25 the hourly pushes
         # (infra/terraform/scheduler.tf) carry the approved figure to Rakuten at
         # :30 and Shopify at :00, except for what they skip. If either job is
         # paused again, reword this, reconcile_detail.html and manual.html.

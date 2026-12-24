@@ -2,7 +2,7 @@
 
 After 確定 it said 「チャネルへの反映は定期同期で行われます」. Nothing writes a
 channel when a diff is approved or a run is finalized: the stock changes at each
-approval and 確定 only closes the run. Since 2026-12-24 the hourly pushes carry
+approval and 確定 only closes the run. Since 2026-12-25 the hourly pushes carry
 the approved figure to Rakuten at :30 and Shopify at :00, except for held,
 excluded, uncounted and negative masters. The finalized flash and the banner of
 a finished run say so.

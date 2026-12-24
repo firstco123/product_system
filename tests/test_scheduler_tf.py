@@ -1,7 +1,7 @@
 """The scheduler jobs, read from the Terraform source (RK-SCHED, D14, D19).
 
 Like test_bigquery_export_iam.py, these cannot prove what is live, only what an
-apply would make it. Both hourly pushes were switched on 2026-12-24, with the
+apply would make it. Both hourly pushes were switched on 2026-12-25, with the
 set-only push paused in the same apply; the Shopify audit, paused by hand,
 stays paused.
 """
@@ -32,7 +32,7 @@ def _setting(block: str, key: str) -> str | None:
 
 def test_the_rakuten_push_job_is_switched_on() -> None:
     """The client approved the change list (letter 2); it runs from
-    2026-12-24 10:30 JST. Pausing it again is a decision, made here."""
+    2026-12-25 10:30 JST. Pausing it again is a decision, made here."""
     assert _setting(_block("rakuten_push_hourly"), "paused") == "false"
 
 
@@ -68,11 +68,11 @@ def test_no_other_job_was_paused_by_this_change() -> None:
         assert _setting(_block(name), "paused") is None, name
 
 
-# ---------- the Shopify push (12/24 go-live) ----------
+# ---------- the Shopify push (12/25 go-live) ----------
 
 
 def test_the_shopify_push_job_is_switched_on() -> None:
-    """It rewrites every Shopify product's stock hourly, from 2026-12-24
+    """It rewrites every Shopify product's stock hourly, from 2026-12-25
     11:00 JST, switched on in the same apply that paused bundle_push_hourly."""
     assert _setting(_block("shopify_push_hourly"), "paused") == "false"
 

@@ -226,12 +226,12 @@ def test_the_warning_names_approval_as_what_changes_stock(html: str) -> None:
 
 
 def test_the_appendix_says_what_writes_each_channel(html: str) -> None:
-    """Both hourly pushes run from 2026-12-24, and CROSS MALL writes nothing:
+    """Both hourly pushes run from 2026-12-25, and CROSS MALL writes nothing:
     the manual must not send anyone to it for Shopify's stock any more."""
     assert "まだ稼働していません" not in html
     assert "CROSS MALL から更新" not in html
-    assert "楽天へは、2026年12月24日 10時30分から" in html
-    assert "Shopify へは、2026年12月24日 11時から" in html
+    assert "楽天へは、2026年12月25日 10時30分から" in html
+    assert "Shopify へは、2026年12月25日 11時から" in html
     assert "CROSS MALL の在庫連携は停止しています" in html
     # What each push leaves alone, so nobody waits on a page it will never write.
     for skipped in ("手動運用中の商品", "ご指定で対象外", "在庫数が未確定・マイナス"):
@@ -257,7 +257,7 @@ SCHEDULED_JOBS: dict[str, tuple[str, bool, str]] = {
     "bundle_push_hourly": (
         "0 * * * *",
         True,
-        "共有在庫だけの Shopify への在庫書き込み（毎時0分）は 2026年12月24日から停止",  # noqa: RUF001
+        "共有在庫だけの Shopify への在庫書き込み（毎時0分）は 2026年12月25日から停止",  # noqa: RUF001
     ),
     "rollup_hourly": ("20 * * * *", False, "分析の集計（毎時20分"),  # noqa: RUF001
     "rollup_nightly_repair": ("10 19 * * *", False, "毎日4時10分の修復"),

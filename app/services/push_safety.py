@@ -47,8 +47,8 @@ A SKU管理番号 STARTING WITH "-" IS WRITTEN LIKE ANY OTHER
 
     28 live SKU-level Rakuten rows have one, such as 10095/-gold or
     10138/-gold-B54. RMS takes letters, digits, - and _, and the batched write
-    to such a pair was proven in production before the hourly job was switched
-    on (2026-12-24), so these rows are no longer held back. They were held while
+    to such a pair was proven in production on 2026-12-24, before the hourly
+    job was switched on, so these rows are no longer held back. They were held while
     it was unsettled which master each should carry; 26 of them now point at the
     masters Shopify sells, and the two on page 10097 (the B47 bangle) point at
     Rakuten-only masters nobody has counted, which keeps them out as

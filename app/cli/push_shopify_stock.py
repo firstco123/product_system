@@ -1,4 +1,4 @@
-"""Push master stock to Shopify for every Shopify-mapped master (the 12/24 go-live).
+"""Push master stock to Shopify for every Shopify-mapped master (the 12/25 go-live).
 
 `push_bundle_availability` writes only set and shared-stock parents. This writes
 the stock of every live, stock-managed master mapped on Shopify, ordinary masters
