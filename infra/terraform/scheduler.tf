@@ -125,7 +125,7 @@ resource "google_cloud_scheduler_job" "bundle_push_hourly" {
 
 # Batched Rakuten stock push (RK-SCHED, D19) — hourly at :30, all day.
 #
-# Created paused and SWITCHED ON 2026-12-25 (first run 10:30 JST), once the
+# Created paused and SWITCHED ON 2026-12-25 (first run 11:30 JST), once the
 # client had approved the change list in letter 2. It rewrites the live Rakuten
 # storefront every hour. Pause or resume it only here, applied with -target
 # (README.md): a bare `gcloud scheduler jobs pause|resume` would leave this file
@@ -176,7 +176,8 @@ resource "google_cloud_scheduler_job" "rakuten_push_hourly" {
 # would rewrite each other's figure. The switch-on is one apply that sets
 # `paused = true` on bundle_push_hourly and `paused = false` here (README.md).
 # Agreed with the client for 2026-12-24 11:00 JST, with Rakuten from 10:30, and
-# moved to 2026-12-25 at the same times because the 12/24 apply was missed.
+# moved to 2026-12-25 because the 12/24 apply was missed; applied at 10:40, so
+# Shopify ran first at 11:00 and Rakuten at 11:30.
 #
 # The same 180-second deadline and no retry as the Rakuten job, for the same
 # reasons: the endpoint cuts every Shopify request off inside it (reads and

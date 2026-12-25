@@ -32,7 +32,7 @@ def _setting(block: str, key: str) -> str | None:
 
 def test_the_rakuten_push_job_is_switched_on() -> None:
     """The client approved the change list (letter 2); it runs from
-    2026-12-25 10:30 JST. Pausing it again is a decision, made here."""
+    2026-12-25 11:30 JST. Pausing it again is a decision, made here."""
     assert _setting(_block("rakuten_push_hourly"), "paused") == "false"
 
 

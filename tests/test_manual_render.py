@@ -230,7 +230,7 @@ def test_the_appendix_says_what_writes_each_channel(html: str) -> None:
     the manual must not send anyone to it for Shopify's stock any more."""
     assert "まだ稼働していません" not in html
     assert "CROSS MALL から更新" not in html
-    assert "楽天へは、2026年12月25日 10時30分から" in html
+    assert "楽天へは、2026年12月25日 11時30分から" in html
     assert "Shopify へは、2026年12月25日 11時から" in html
     assert "CROSS MALL の在庫連携は停止しています" in html
     # What each push leaves alone, so nobody waits on a page it will never write.

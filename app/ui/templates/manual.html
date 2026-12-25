@@ -467,13 +467,13 @@
       {#
         The job list matches infra/terraform/scheduler.tf (UTC there, JST
         here), and tests/test_manual_render.py checks it against that file.
-        Both hourly pushes were switched on 2026-12-25 (Rakuten 10:30, Shopify
+        Both hourly pushes were switched on 2026-12-25 (Rakuten 11:30, Shopify
         11:00, replacing the set-only bundle push), in the change that reworded
         these lines, the reconcile screen's finalized flash and
         reconcile_detail.html. Pausing either job again means rewording them
         back in the same change.
       #}
-      <li>楽天へは、2026年12月25日 10時30分から、毎時30分に SKU管理番号（項目選択肢別在庫）ごとにこのシステムの在庫数を書き込み、読み戻して確かめます。ページ単位の行、手動運用中の商品、ご指定で対象外の組、在庫数が未確定・マイナスの商品、1つの商品が同じページの複数のSKU管理番号に対応づいている場合は書き込みません。</li>
+      <li>楽天へは、2026年12月25日 11時30分から、毎時30分に SKU管理番号（項目選択肢別在庫）ごとにこのシステムの在庫数を書き込み、読み戻して確かめます。ページ単位の行、手動運用中の商品、ご指定で対象外の組、在庫数が未確定・マイナスの商品、1つの商品が同じページの複数のSKU管理番号に対応づいている場合は書き込みません。</li>
       <li>Shopify へは、2026年12月25日 11時から、毎時0分に対応づけのあるすべての商品の在庫数を書き込み、読み戻して確かめます（それまでは組み合わせ商品、足用と在庫を共有する腕用の商品、N108 の45cmと約42cm だけでした）。手動運用中の商品、ご指定で対象外の SKU、在庫数が未確定・マイナスの商品、1つの商品に Shopify の複数の SKU が対応づいている商品は書き込みません。CROSS MALL の在庫連携は停止しています。</li>
       <li>定期ジョブ（<code>infra/terraform/scheduler.tf</code>。時刻は日本時間）: 楽天の受注取得（5分ごと）、Shopify の受注取得（15分ごと）、楽天への在庫書き込み（毎日0時30分〜23時30分の毎時30分）、Shopify へのすべての商品の在庫書き込み（毎時0分。組み合わせ商品・共有在庫の書き込みに代わりました）、分析の集計（毎時20分と、毎日4時10分の修復）、BigQuery エクスポート（毎日3時）。組み合わせ商品・共有在庫だけの Shopify への在庫書き込み（毎時0分）は 2026年12月25日から停止し、毎朝6時の Shopify 在庫の照合（承認待ちの照合を作成）は 2026年11月26日から停止しています。</li>
       <li>分析の数値は日次ロールアップ（<code>daily_kpi_snapshots</code> ほか）を読みます。受注データからの直接集計との突合は <code>verify_analytics_totals</code> で確認できます。</li>
