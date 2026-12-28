@@ -28,8 +28,14 @@ unmapped and would lose `created_at`.
 WHAT IT REFUSES
 Every problem is reported in one run, and a single blocker means nothing is
 written — fixing them one per run makes each repeat attempt look like a new
-failure. It refuses an `is_bundle` target outright: that is exactly the defect
-above, so the tool that repairs it must not be able to recreate it.
+failure. It refuses an `is_bundle` target: that is exactly the defect above,
+so the tool that repairs it must not be able to recreate it.
+
+The one set it accepts is a set whose only component is itself, at one apiece
+(`B47goldbraceret`/`B47silverbraceret`, component rows 21 and 22). Such a set
+holds its own stock: the push writes its own snapshot (`stock_sources`), and a
+sale takes one from that same snapshot. Neither half of the defect above can
+happen, and it is the master the shop's own listing of the product is on.
 
 Usage (via the Cloud SQL proxy), report first, then the same line with --apply:
     powershell -File scripts/run_cli.ps1 -Cli relink_rakuten_mapping ^
@@ -49,6 +55,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.db import async_session_factory
 from app.logging import configure_logging, get_logger
 from app.models import ChannelSkuMapping, MasterSku
+from app.services.rakuten_batch_push import stock_sources
 
 log = get_logger(__name__)
 SessionFactory = async_sessionmaker[AsyncSession]
@@ -133,6 +140,9 @@ async def plan(session: AsyncSession, moves: list[Move]) -> Plan:
         )
     )
     found = {code: (mid, is_bundle, archived) for mid, code, is_bundle, archived in targets.all()}
+    self_stocked = await _self_stocked_sets(
+        session, [mid for mid, is_bundle, _ in found.values() if is_bundle]
+    )
 
     repoints: list[Repoint] = []
     blockers: list[Blocker] = []
@@ -152,7 +162,7 @@ async def plan(session: AsyncSession, moves: list[Move]) -> Plan:
         if archived_at is not None:
             blockers.append(Blocker(move.label, f"マスタ {move.target_sku} は使用停止です"))
             continue
-        if target_is_bundle:
+        if target_is_bundle and target_id not in self_stocked:
             # The B46 defect itself: a derived master has no stock of its own, so
             # the push sends the clamped bundle figure (0 with no components) and
             # the sale is recorded against a product that was not sold.
@@ -204,6 +214,18 @@ async def plan(session: AsyncSession, moves: list[Move]) -> Plan:
 
     blockers.extend(await _coarse_target_blockers(session, repoints))
     return Plan(repoints, blockers)
+
+
+async def _self_stocked_sets(session: AsyncSession, set_ids: list[int]) -> set[int]:
+    """The sets among these whose only component is the set itself, at one apiece.
+
+    `stock_sources` names the one component whose figure a set is given; when
+    that component is the set, the figure is the set's own snapshot. Read only
+    when a target is a set, so a run that names none issues no extra query.
+    """
+    if not set_ids:
+        return set()
+    return {s for s, component in (await stock_sources(session, set_ids)).items() if s == component}
 
 
 async def _coarse_target_blockers(session: AsyncSession, repoints: list[Repoint]) -> list[Blocker]:

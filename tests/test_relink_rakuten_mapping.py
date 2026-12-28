@@ -8,6 +8,9 @@ stock (`is_bundle`) instead of holding it. Such a master pushes
 page goes 在庫切れ while the real stock sits on the pool master. Most of this file
 is about refusing that, and refusing it loudly enough that the run is known to
 have done nothing.
+
+The one set it accepts is the B47 bangle's shape: a set whose only component is
+itself at one apiece, which holds its own stock (page 10097, 2026-12-28).
 """
 
 from __future__ import annotations
@@ -36,12 +39,15 @@ class _Result:
     def all(self) -> list[Any]:
         return self._rows
 
+    def __iter__(self) -> Any:
+        return iter(self._rows)
+
 
 class _FakeSession:
-    """Answers `plan`'s reads in order: the target masters, then ONE mapping read
-    per move that gets as far as looking its mapping up, then — only when at
-    least one move was plannable — the targets' existing rows for the
-    coarse-target check.
+    """Answers `plan`'s reads in order: the target masters, then — only when a
+    target is a set — that set's component rows, then ONE mapping read per move
+    that gets as far as looking its mapping up, then — only when at least one
+    move was plannable — the targets' existing rows for the coarse-target check.
 
     A move refused on its target (missing / archived / is_bundle) never issues a
     mapping read, so the answers after the first belong only to the moves that
@@ -86,6 +92,8 @@ def _factory(session: _FakeSession) -> Any:
 ANKLET = (250, "B46goldanklet", False, None)
 SILVER_ANKLET = (251, "B46silveranklet", False, None)
 BRACELET = (77, "B46goldbraceret", True, None)
+#: A set whose only component is itself at one apiece (component row 21).
+BANGLE = (2430, "B47goldbraceret", True, None)
 
 
 # ---------------------------------------------------------------- parse_move
@@ -135,12 +143,44 @@ async def test_a_mapping_is_repointed_at_the_named_master() -> None:
 @pytest.mark.asyncio
 async def test_a_shared_stock_target_is_refused_because_it_holds_no_stock() -> None:
     """The B46 defect itself. The repair tool must not be able to recreate it."""
-    session = _FakeSession([BRACELET])
+    session = _FakeSession([BRACELET], [[(77, 250, 1)]])
 
     result = await plan(session, [Move("10099", "10099-gold", "B46goldbraceret")])  # type: ignore[arg-type]
 
     assert not result.repoints
     assert [b.reason for b in result.blockers] == [BUNDLE_TARGET.format(sku="B46goldbraceret")]
+
+
+@pytest.mark.asyncio
+async def test_a_set_that_is_its_own_only_component_is_accepted() -> None:
+    """The B47 bangle: its figure is its own snapshot and a sale takes one from
+    it, so neither half of the B46 defect can happen."""
+    session = _FakeSession([BANGLE], [[(2430, 2430, 1)], [(_Mapping(9183, 2948), "10097-gold")]])
+
+    result = await plan(session, [Move("10097", "-gold", "B47goldbraceret")])  # type: ignore[arg-type]
+
+    assert not result.blockers
+    assert [(r.mapping_id, r.target_id) for r in result.ready()] == [(9183, 2430)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "components",
+    [
+        [],  # no component: the push sends 0
+        [(2430, 2430, 2)],  # itself, but two apiece: a figure of its own
+        [(2430, 2430, 1), (2430, 250, 1)],  # itself and another
+    ],
+)
+async def test_a_set_that_is_not_exactly_its_own_stock_is_still_refused(
+    components: list[tuple[int, int, int]],
+) -> None:
+    session = _FakeSession([BANGLE], [components])
+
+    result = await plan(session, [Move("10097", "-gold", "B47goldbraceret")])  # type: ignore[arg-type]
+
+    assert not result.repoints
+    assert [b.reason for b in result.blockers] == [BUNDLE_TARGET.format(sku="B47goldbraceret")]
 
 
 @pytest.mark.asyncio
@@ -299,7 +339,9 @@ async def test_the_real_b46_job_of_four_moves_is_not_refused() -> None:
 @pytest.mark.asyncio
 async def test_one_blocker_stops_every_move_in_the_run() -> None:
     """The good move must not be applied just because it was listed first."""
-    session = _FakeSession([ANKLET, BRACELET], [[(_Mapping(9197, 77), "B46goldbraceret")]])
+    session = _FakeSession(
+        [ANKLET, BRACELET], [[(77, 250, 1)], [(_Mapping(9197, 77), "B46goldbraceret")]]
+    )
 
     code = await run(
         specs=["10099/10099-gold=B46goldanklet", "10099/10099-silver=B46goldbraceret"],
